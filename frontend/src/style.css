@@ -1,0 +1,37 @@
+@import "tailwindcss";
+@import "@schedule-x/theme-default/dist/index.css";
+
+:root {
+  --sx-color-primary: #2563eb;
+  --sx-color-on-primary: #ffffff;
+  --sx-color-primary-container: #dbeafe;
+  --sx-color-on-primary-container: #1e3a8a;
+  --sx-color-surface: #ffffff;
+  --sx-color-background: #ffffff;
+  --sx-internal-color-light-gray: #f8fafc;
+}
+
+body {
+  font-family: "Microsoft YaHei", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.sx-vue-calendar-wrapper {
+  width: 100%;
+  height: 540px;
+}
+
+.sx__calendar {
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 12px !important;
+}
+
+/* Big Calendar inspired diagonal hatch for locked fixed classes */
+.hatch-slot {
+  background: repeating-linear-gradient(
+    -45deg,
+    #f1f5f9,
+    #f1f5f9 6px,
+    #e2e8f0 6px,
+    #e2e8f0 7.5px
+  );
+}

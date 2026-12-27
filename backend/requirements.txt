@@ -1,0 +1,16 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.9.0
+python-multipart>=0.0.12
+python-dotenv>=1.0.1
+sqlalchemy>=2.0.30
+pymysql>=1.1.1
+cryptography>=42.0.0
+langgraph>=0.2.0
+langchain-core>=0.3.0
+openai>=1.50.0
+pymupdf>=1.24.0
+# 以下为本地真实 BGE 向量检索与 PyTorch 估时推理可选依赖（也可在 Colab Pro 训练后下载 .pth）
+# sentence-transformers>=3.0.0
+# faiss-cpu>=1.8.0
+# torch>=2.4.0
