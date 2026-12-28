@@ -1,37 +1,364 @@
 @import "tailwindcss";
-@import "@schedule-x/theme-default/dist/index.css";
 
 :root {
-  --sx-color-primary: #2563eb;
-  --sx-color-on-primary: #ffffff;
-  --sx-color-primary-container: #dbeafe;
-  --sx-color-on-primary-container: #1e3a8a;
-  --sx-color-surface: #ffffff;
-  --sx-color-background: #ffffff;
-  --sx-internal-color-light-gray: #f8fafc;
+  --bg-canvas: #f7f8fa;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f3f4f6;
+  --border-hairline: #e5e7eb;
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #8c95a6;
+  --brand-primary: #1677ff;
+  --snap-accent: #00a8ff;
+  --scrollbar-thumb: rgba(100, 116, 139, 0.28);
 }
 
-body {
-  font-family: "Microsoft YaHei", "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+.theme-dark {
+  --bg-canvas: #0f1115;
+  --bg-surface: #161920;
+  --bg-subtle: #1e222b;
+  --border-hairline: #272c38;
+  --text-primary: #f3f4f6;
+  --text-secondary: #a1a8b8;
+  --text-muted: #6e7687;
+  --brand-primary: #3b82f6;
+  --snap-accent: #38bdf8;
+  --scrollbar-thumb: rgba(148, 163, 184, 0.25);
 }
 
-.sx-vue-calendar-wrapper {
-  width: 100%;
-  height: 540px;
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
-.sx__calendar {
-  border: 1px solid #e2e8f0 !important;
-  border-radius: 12px !important;
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
-/* Big Calendar inspired diagonal hatch for locked fixed classes */
-.hatch-slot {
+/* Fix Tailwind v4 svg preflight vs Ant Design button/icon vertical alignment */
+.ant-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 5px;
+}
+.ant-btn > .anticon + span,
+.ant-btn > span + .anticon {
+  margin-inline-start: 0 !important;
+}
+.anticon,
+.ant-btn svg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+/* Keep Ant Design Segmented crisp across Light/Dark toggles */
+.ant-segmented .ant-segmented-item {
+  color: var(--text-secondary) !important;
+}
+.ant-segmented .ant-segmented-item-selected {
+  color: var(--text-primary) !important;
+  font-weight: 600;
+}
+
+/* Subtle thin scrollbars for internal sidebar panels only */
+.thin-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+/* Codex-style minimalist slim slider */
+.codex-slider.ant-slider {
+  margin: 8px 4px 18px 4px;
+}
+.codex-slider.ant-slider .ant-slider-rail {
+  height: 4px;
+  border-radius: 999px;
+  background-color: var(--border-hairline);
+}
+.codex-slider.ant-slider .ant-slider-track {
+  height: 4px;
+  border-radius: 999px;
+  background-color: var(--text-primary);
+}
+.codex-slider.ant-slider .ant-slider-handle::after {
+  width: 12px;
+  height: 12px;
+  inset-block-start: -1px;
+  box-shadow: 0 0 0 2px var(--text-primary);
+  background-color: var(--bg-surface);
+}
+.codex-slider.ant-slider .ant-slider-handle:hover::after,
+.codex-slider.ant-slider .ant-slider-handle:focus::after {
+  width: 13px;
+  height: 13px;
+  box-shadow: 0 0 0 2.5px var(--brand-primary);
+}
+.codex-slider.ant-slider .ant-slider-dot {
+  width: 6px;
+  height: 6px;
+  top: -1px;
+  border-color: var(--border-hairline);
+  background-color: var(--bg-surface);
+}
+.codex-slider.ant-slider .ant-slider-dot-active {
+  border-color: var(--text-primary);
+}
+.codex-slider.ant-slider .ant-slider-mark-text {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+/* FullCalendar minimalist responsive fit (Light + Dark) */
+.minimal-fc {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.minimal-fc .fc {
+  flex: 1 1 auto;
+  height: 100% !important;
+  --fc-border-color: var(--border-hairline);
+  --fc-page-bg-color: var(--bg-surface);
+  --fc-neutral-bg-color: var(--bg-subtle);
+  --fc-today-bg-color: rgba(22, 119, 255, 0.04);
+  --fc-event-border-color: transparent;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.minimal-fc .fc .fc-scrollgrid {
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-hairline);
+}
+
+.minimal-fc .fc .fc-col-header-cell {
+  background: var(--bg-subtle);
+  padding: 6px 0;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.minimal-fc .fc .fc-col-header-cell-cushion {
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.minimal-fc .fc .fc-timegrid-slot-label-cushion {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.minimal-fc .fc .fc-daygrid-day-number {
+  color: var(--text-secondary);
+}
+
+.minimal-fc .fc .fc-scroller::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.minimal-fc .fc .fc-scroller::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+/* CapCut / Premiere Pro crisp timeline clip physics */
+.minimal-fc .fc .fc-timegrid-event,
+.minimal-fc .fc .fc-daygrid-event {
+  border-radius: 6px;
+  border-width: 1px;
+  border-style: solid;
+  border-left-width: 3px;
+  padding: 2px 6px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  cursor: grab;
+  transition: box-shadow 120ms ease, opacity 120ms ease, border-color 120ms ease;
+}
+
+.minimal-fc .fc .fc-timegrid-event:hover,
+.minimal-fc .fc .fc-daygrid-event:hover {
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.11);
+}
+
+/* CRITICAL: 0ms ZERO-LAG tracking for actively dragged/resized mirror clip! */
+.minimal-fc .fc .fc-timegrid-event-harness:has(.fc-event-mirror),
+.minimal-fc .fc .fc-event-mirror {
+  transition: none !important;
+  will-change: top, left, height;
+}
+
+/* Original slot leaves a clean dashed timeline ghost */
+.minimal-fc .fc .fc-event-dragging:not(.fc-event-mirror) {
+  opacity: 0.25 !important;
+  border-style: dashed !important;
+  box-shadow: none !important;
+}
+
+/* Active floating timeline clip: crisp CapCut magnetic selection frame */
+.minimal-fc .fc .fc-event-mirror {
+  cursor: grabbing !important;
+  opacity: 0.96 !important;
+  box-shadow:
+    0 0 0 1.5px var(--snap-accent),
+    0 12px 26px rgba(15, 23, 42, 0.2) !important;
+  z-index: 999 !important;
+}
+
+.minimal-fc.is-snapped .fc .fc-event-mirror {
+  box-shadow:
+    0 0 0 2px var(--snap-accent),
+    0 0 14px rgba(0, 168, 255, 0.35),
+    0 12px 26px rgba(15, 23, 42, 0.22) !important;
+}
+
+/* Crisp micro magnetic click-in settle pulse on release */
+@keyframes fc-mag-snap {
+  0% {
+    transform: scale(1.018);
+    box-shadow: 0 0 0 2px var(--snap-accent);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+}
+
+.minimal-fc .fc .fc-ev-settled {
+  animation: fc-mag-snap 170ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.minimal-fc .fc .fc-event-resizer-end {
+  height: 10px !important;
+  bottom: -2px !important;
+  cursor: ns-resize !important;
+}
+
+.minimal-fc .fc .fc-event-main {
+  padding: 1px 2px;
+  overflow: hidden;
+}
+
+/* 8 Curated Harmonious Random Task Palettes — LIGHT MODE */
+.minimal-fc .fc-ev-c0 { background: #e8f2ff !important; border-color: #93c5fd !important; border-left-color: #1677ff !important; }
+.minimal-fc .fc-ev-c0, .minimal-fc .fc-ev-c0 .fc-event-main { color: #0f3d91 !important; }
+
+.minimal-fc .fc-ev-c1 { background: #f2ecff !important; border-color: #c4b5fd !important; border-left-color: #7c3aed !important; }
+.minimal-fc .fc-ev-c1, .minimal-fc .fc-ev-c1 .fc-event-main { color: #431888 !important; }
+
+.minimal-fc .fc-ev-c2 { background: #e6f7f5 !important; border-color: #7fd6cc !important; border-left-color: #0d9488 !important; }
+.minimal-fc .fc-ev-c2, .minimal-fc .fc-ev-c2 .fc-event-main { color: #115e59 !important; }
+
+.minimal-fc .fc-ev-c3 { background: #eef1ff !important; border-color: #a5b4fc !important; border-left-color: #4f46e5 !important; }
+.minimal-fc .fc-ev-c3, .minimal-fc .fc-ev-c3 .fc-event-main { color: #312e81 !important; }
+
+.minimal-fc .fc-ev-c4 { background: #fff0f4 !important; border-color: #fda4af !important; border-left-color: #e11d48 !important; }
+.minimal-fc .fc-ev-c4, .minimal-fc .fc-ev-c4 .fc-event-main { color: #881337 !important; }
+
+.minimal-fc .fc-ev-c5 { background: #e6f6fe !important; border-color: #7dd3fc !important; border-left-color: #0284c7 !important; }
+.minimal-fc .fc-ev-c5, .minimal-fc .fc-ev-c5 .fc-event-main { color: #0c4a6e !important; }
+
+.minimal-fc .fc-ev-c6 { background: #fdf0fe !important; border-color: #f0abfc !important; border-left-color: #c026d3 !important; }
+.minimal-fc .fc-ev-c6, .minimal-fc .fc-ev-c6 .fc-event-main { color: #701a75 !important; }
+
+.minimal-fc .fc-ev-c7 { background: #fff3e8 !important; border-color: #fdba74 !important; border-left-color: #ea580c !important; }
+.minimal-fc .fc-ev-c7, .minimal-fc .fc-ev-c7 .fc-event-main { color: #7c2d12 !important; }
+
+/* Semantic Overrides — LIGHT MODE */
+.minimal-fc .fc-ev-done { background: #e6f9f1 !important; border-color: #6ee7b7 !important; border-left-color: #10b981 !important; }
+.minimal-fc .fc-ev-done, .minimal-fc .fc-ev-done .fc-event-main { color: #065f46 !important; }
+
+.minimal-fc .fc-ev-conflict { background: #feecec !important; border-color: #f87171 !important; border-left-color: #ef4444 !important; }
+.minimal-fc .fc-ev-conflict, .minimal-fc .fc-ev-conflict .fc-event-main { color: #991b1b !important; }
+
+.minimal-fc .fc-ev-fixed,
+.minimal-fc .fc-ev-fixed-new {
   background: repeating-linear-gradient(
     -45deg,
-    #f1f5f9,
-    #f1f5f9 6px,
-    #e2e8f0 6px,
-    #e2e8f0 7.5px
-  );
+    #f3f4f6,
+    #f3f4f6 5px,
+    #e5e7eb 5px,
+    #e5e7eb 9px
+  ) !important;
+  border-color: #cbd5e1 !important;
+  border-left-color: #64748b !important;
+  cursor: pointer !important;
+}
+.minimal-fc .fc-ev-fixed,
+.minimal-fc .fc-ev-fixed .fc-event-main,
+.minimal-fc .fc-ev-fixed-new,
+.minimal-fc .fc-ev-fixed-new .fc-event-main {
+  color: #334155 !important;
+}
+
+/* 8 Curated Harmonious Random Task Palettes — DARK MODE */
+.theme-dark .minimal-fc .fc-ev-c0 { background: rgba(37, 99, 235, 0.25) !important; border-color: rgba(96, 165, 250, 0.45) !important; border-left-color: #3b82f6 !important; }
+.theme-dark .minimal-fc .fc-ev-c0, .theme-dark .minimal-fc .fc-ev-c0 .fc-event-main { color: #dbeafe !important; }
+
+.theme-dark .minimal-fc .fc-ev-c1 { background: rgba(124, 58, 237, 0.25) !important; border-color: rgba(167, 139, 250, 0.45) !important; border-left-color: #8b5cf6 !important; }
+.theme-dark .minimal-fc .fc-ev-c1, .theme-dark .minimal-fc .fc-ev-c1 .fc-event-main { color: #ede9fe !important; }
+
+.theme-dark .minimal-fc .fc-ev-c2 { background: rgba(13, 148, 136, 0.25) !important; border-color: rgba(45, 212, 191, 0.45) !important; border-left-color: #14b8a6 !important; }
+.theme-dark .minimal-fc .fc-ev-c2, .theme-dark .minimal-fc .fc-ev-c2 .fc-event-main { color: #ccfbf1 !important; }
+
+.theme-dark .minimal-fc .fc-ev-c3 { background: rgba(79, 70, 229, 0.26) !important; border-color: rgba(129, 140, 248, 0.45) !important; border-left-color: #6366f1 !important; }
+.theme-dark .minimal-fc .fc-ev-c3, .theme-dark .minimal-fc .fc-ev-c3 .fc-event-main { color: #e0e7ff !important; }
+
+.theme-dark .minimal-fc .fc-ev-c4 { background: rgba(225, 29, 72, 0.24) !important; border-color: rgba(251, 113, 133, 0.45) !important; border-left-color: #f43f5e !important; }
+.theme-dark .minimal-fc .fc-ev-c4, .theme-dark .minimal-fc .fc-ev-c4 .fc-event-main { color: #ffe4e6 !important; }
+
+.theme-dark .minimal-fc .fc-ev-c5 { background: rgba(2, 132, 199, 0.25) !important; border-color: rgba(56, 189, 248, 0.45) !important; border-left-color: #0ea5e9 !important; }
+.theme-dark .minimal-fc .fc-ev-c5, .theme-dark .minimal-fc .fc-ev-c5 .fc-event-main { color: #e0f2fe !important; }
+
+.theme-dark .minimal-fc .fc-ev-c6 { background: rgba(192, 38, 211, 0.23) !important; border-color: rgba(232, 121, 249, 0.45) !important; border-left-color: #d946ef !important; }
+.theme-dark .minimal-fc .fc-ev-c6, .theme-dark .minimal-fc .fc-ev-c6 .fc-event-main { color: #fae8ff !important; }
+
+.theme-dark .minimal-fc .fc-ev-c7 { background: rgba(234, 88, 12, 0.24) !important; border-color: rgba(251, 146, 60, 0.45) !important; border-left-color: #f97316 !important; }
+.theme-dark .minimal-fc .fc-ev-c7, .theme-dark .minimal-fc .fc-ev-c7 .fc-event-main { color: #ffedd5 !important; }
+
+/* Semantic Overrides — DARK MODE */
+.theme-dark .minimal-fc .fc-ev-done { background: rgba(16, 185, 129, 0.22) !important; border-color: rgba(52, 211, 153, 0.45) !important; border-left-color: #10b981 !important; }
+.theme-dark .minimal-fc .fc-ev-done, .theme-dark .minimal-fc .fc-ev-done .fc-event-main { color: #d1fae5 !important; }
+
+.theme-dark .minimal-fc .fc-ev-conflict { background: rgba(239, 68, 68, 0.28) !important; border-color: rgba(248, 113, 113, 0.55) !important; border-left-color: #ef4444 !important; }
+.theme-dark .minimal-fc .fc-ev-conflict, .theme-dark .minimal-fc .fc-ev-conflict .fc-event-main { color: #fee2e2 !important; }
+
+.theme-dark .minimal-fc .fc-ev-fixed,
+.theme-dark .minimal-fc .fc-ev-fixed-new {
+  background: repeating-linear-gradient(
+    -45deg,
+    #1e232d,
+    #1e232d 5px,
+    #262c38 5px,
+    #262c38 9px
+  ) !important;
+  border-color: #3f4859 !important;
+  border-left-color: #64748b !important;
+  cursor: pointer !important;
+}
+.theme-dark .minimal-fc .fc-ev-fixed,
+.theme-dark .minimal-fc .fc-ev-fixed .fc-event-main,
+.theme-dark .minimal-fc .fc-ev-fixed-new,
+.theme-dark .minimal-fc .fc-ev-fixed-new .fc-event-main {
+  color: #cbd5e1 !important;
 }

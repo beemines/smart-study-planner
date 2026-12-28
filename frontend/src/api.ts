@@ -14,8 +14,11 @@ export async function fetchHealth() {
   return res.json()
 }
 
-export async function fetchPresets(): Promise<{ fixed_slots: FixedSlot[]; presets: DemoPreset[] }> {
-  const res = await fetch('/api/demo-presets')
+export async function fetchPresets(
+  startDate?: string
+): Promise<{ start_date: string; end_date: string; fixed_slots: FixedSlot[]; presets: DemoPreset[] }> {
+  const qs = startDate ? `?start_date=${encodeURIComponent(startDate)}` : ''
+  const res = await fetch(`/api/demo-presets${qs}`)
   return res.json()
 }
 
@@ -43,23 +46,51 @@ export async function validateBlocksApi(
   fixed_slots: FixedSlot[],
   max_daily_hours: number
 ): Promise<{ passed: boolean; conflicts: ConflictItem[]; daily_hours: Record<string, number> }> {
+  const safeHours = Number.isFinite(max_daily_hours) ? Math.max(1, Math.min(12, max_daily_hours)) : 4.0
   const res = await fetch('/api/validate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ blocks, fixed_slots, max_daily_hours }),
+    body: JSON.stringify({ blocks, fixed_slots, max_daily_hours: safeHours }),
   })
+  if (!res.ok) {
+    throw new Error(`校验请求失败 (${res.status})`)
+  }
   return res.json()
 }
 
 export async function patchBlockApi(
   blockId: string,
-  patch: Partial<Pick<ScheduleBlock, 'date' | 'start_time' | 'end_time' | 'hours' | 'is_done' | 'is_locked'>>
+  patch: Partial<Pick<ScheduleBlock, 'date' | 'start_time' | 'end_time' | 'hours' | 'is_done' | 'is_locked'>> & {
+    max_daily_hours?: number
+  }
 ) {
   const res = await fetch(`/api/blocks/${encodeURIComponent(blockId)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   })
+  if (!res.ok) {
+    throw new Error(`更新任务失败 (${res.status})`)
+  }
+  return res.json()
+}
+
+export async function replaceFixedSlotsApi(
+  slots: FixedSlot[],
+  maxDailyHours?: number
+): Promise<{ fixed_slots: FixedSlot[]; conflicts: ConflictItem[]; daily_hours: Record<string, number> }> {
+  const qs =
+    typeof maxDailyHours === 'number' && Number.isFinite(maxDailyHours)
+      ? `?max_daily_hours=${encodeURIComponent(maxDailyHours)}`
+      : ''
+  const res = await fetch(`/api/fixed-slots${qs}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(slots),
+  })
+  if (!res.ok) {
+    throw new Error(`更新固定日程失败 (${res.status})`)
+  }
   return res.json()
 }
 
@@ -79,6 +110,7 @@ export async function streamPlanApi(
     onTrace: (event: TraceEvent) => void
     onFinal: (data: {
       version: { id: number; version_label: string }
+      max_daily_hours?: number
       fixed_slots: FixedSlot[]
       blocks: ScheduleBlock[]
       conflicts: ConflictItem[]

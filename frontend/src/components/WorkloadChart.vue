@@ -5,71 +5,93 @@ import * as echarts from 'echarts'
 const props = defineProps<{
   dailyHours: Record<string, number>
   maxDailyHours: number
+  isDark: boolean
+  weekStartDate: string
 }>()
 
 const chartEl = ref<HTMLDivElement | null>(null)
 let chart: echarts.ECharts | null = null
 
-const DATES = [
-  { key: '2026-01-05', label: '周一 01/05' },
-  { key: '2026-01-06', label: '周二 01/06' },
-  { key: '2026-01-07', label: '周三 01/07' },
-  { key: '2026-01-08', label: '周四 01/08' },
-  { key: '2026-01-09', label: '周五 01/09' },
-]
+const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+function buildWeekDates(startIso: string) {
+  const [y, m, d] = startIso.split('-').map(Number)
+  const base = new Date(y, m - 1, d)
+  return Array.from({ length: 7 }, (_, i) => {
+    const dt = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i)
+    const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`
+    const label = `${WEEKDAYS[i]} ${String(dt.getMonth() + 1).padStart(2, '0')}/${String(dt.getDate()).padStart(2, '0')}`
+    return { key, label }
+  })
+}
 
 function renderChart() {
   if (!chart) return
-  const values = DATES.map((d) => Number((props.dailyHours[d.key] || 0).toFixed(1)))
-  const yMax = Math.max(6, props.maxDailyHours + 1, ...values)
+  const allDates = buildWeekDates(props.weekStartDate)
+  const activeDates = allDates.filter((d, i) => i < 5 || (props.dailyHours[d.key] || 0) > 0)
+  const values = activeDates.map((d) => Number((props.dailyHours[d.key] || 0).toFixed(1)))
+  const yMax = Math.max(6, Math.ceil(props.maxDailyHours + 1), Math.ceil(Math.max(0, ...values) + 1))
+
+  const axisLineColor = props.isDark ? '#3a4254' : '#e5e7eb'
+  const splitLineColor = props.isDark ? '#282f3e' : '#f3f4f6'
+  const labelColor = props.isDark ? '#cbd5e1' : '#4b5563'
+  const valueLabelColor = props.isDark ? '#f8fafc' : '#111827'
 
   chart.setOption({
+    backgroundColor: 'transparent',
     tooltip: {
       trigger: 'axis',
+      backgroundColor: props.isDark ? '#1e222b' : '#111827',
+      borderColor: props.isDark ? '#272c38' : 'transparent',
+      borderWidth: 1,
+      textStyle: { color: '#f9fafb', fontSize: 12 },
       formatter: (params: any) => {
         const p = params[0]
-        const over = p.value > props.maxDailyHours ? '（⚠️ 超出上限）' : '（✓ 正常）'
-        return `${p.name}<br/>排程学习时长：<b>${p.value} h</b> ${over}`
+        const over = p.value > props.maxDailyHours ? '超出上限' : '正常'
+        return `${p.name}<br/>学习时长：<b>${p.value} h</b>（${over}）`
       },
     },
-    grid: { top: 28, right: 64, bottom: 26, left: 42 },
+    grid: { top: 32, right: 76, bottom: 32, left: 46 },
     xAxis: {
       type: 'category',
-      data: DATES.map((d) => d.label),
-      axisLine: { lineStyle: { color: '#cbd5e1' } },
-      axisLabel: { color: '#475569', fontSize: 12 },
+      data: activeDates.map((d) => d.label),
+      axisLine: { lineStyle: { color: axisLineColor } },
+      axisTick: { show: false },
+      axisLabel: { color: labelColor, fontSize: 12 },
     },
     yAxis: {
       type: 'value',
       max: yMax,
-      axisLabel: { color: '#64748b', formatter: '{value}h' },
-      splitLine: { lineStyle: { color: '#f1f5f9' } },
+      axisLabel: { color: labelColor, fontSize: 11.5, formatter: '{value}h' },
+      splitLine: { lineStyle: { color: splitLineColor } },
     },
     series: [
       {
         type: 'bar',
-        barWidth: 42,
+        barWidth: 40,
         data: values.map((v) => ({
           value: v,
           itemStyle: {
-            color: v > props.maxDailyHours ? '#dc2626' : '#2563eb',
-            borderRadius: [7, 7, 0, 0],
+            color: v > props.maxDailyHours ? '#ef4444' : props.isDark ? '#3b82f6' : '#1677ff',
+            borderRadius: [5, 5, 0, 0],
           },
         })),
         label: {
           show: true,
           position: 'top',
           formatter: '{c}h',
-          fontWeight: 700,
-          color: '#0f172a',
+          fontSize: 12,
+          fontWeight: 600,
+          color: valueLabelColor,
         },
         markLine: {
           symbol: 'none',
-          lineStyle: { color: '#dc2626', width: 2, type: 'dashed' },
+          lineStyle: { color: '#ef4444', width: 1.5, type: 'dashed' },
           label: {
             formatter: `上限 ${props.maxDailyHours.toFixed(1)}h`,
-            color: '#dc2626',
-            fontWeight: 700,
+            color: '#ef4444',
+            fontSize: 11.5,
+            fontWeight: 600,
           },
           data: [{ yAxis: props.maxDailyHours }],
         },
@@ -94,9 +116,9 @@ onBeforeUnmount(() => {
   chart?.dispose()
 })
 
-watch(() => [props.dailyHours, props.maxDailyHours], renderChart, { deep: true })
+watch(() => [props.dailyHours, props.maxDailyHours, props.isDark, props.weekStartDate], renderChart, { deep: true })
 </script>
 
 <template>
-  <div ref="chartEl" class="w-full h-44"></div>
+  <div ref="chartEl" class="w-full h-full min-h-[320px]"></div>
 </template>

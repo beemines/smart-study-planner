@@ -5,7 +5,7 @@ from typing import Literal
 
 Difficulty = Literal["easy", "medium", "hard"]
 
-ARTIFACT_PATH = Path(__file__).resolve().parents[2] / "ml_training" / "artifacts" / "task_estimator.pth"
+ARTIFACT_PATH = Path(__file__).resolve().parents[3] / "ml_training" / "artifacts" / "task_estimator.pth"
 
 
 class TaskEstimatorService:

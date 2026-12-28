@@ -22,6 +22,9 @@ def validate_schedule(
     blocks: list[ScheduleBlock],
     fixed_slots: list[FixedSlot],
     max_daily_hours: float = 4.0,
+    work_start: str | None = None,
+    work_end: str | None = None,
+    min_break_minutes: int = 0,
 ) -> tuple[list[ConflictItem], dict[str, float]]:
     """
     Deterministic symbolic hard-constraint validator.
@@ -51,6 +54,23 @@ def validate_schedule(
 
         daily_hours[blk.date] = round(daily_hours[blk.date] + blk.hours, 2)
 
+        if work_start and b_start < to_minutes(work_start):
+            conflicts.append(
+                ConflictItem(
+                    type="out_of_hours",
+                    block_ids=[blk.id],
+                    detail=f"{blk.date}「{blk.title}」({blk.start_time}) 早于允许开始学习时间 {work_start}",
+                )
+            )
+        if work_end and b_end > to_minutes(work_end):
+            conflicts.append(
+                ConflictItem(
+                    type="out_of_hours",
+                    block_ids=[blk.id],
+                    detail=f"{blk.date}「{blk.title}」({blk.end_time}) 晚于允许结束学习时间 {work_end}",
+                )
+            )
+
         for fx in fixed_slots:
             if fx.date == blk.date and intervals_overlap(
                 b_start, b_end, to_minutes(fx.start_time), to_minutes(fx.end_time)
@@ -66,7 +86,7 @@ def validate_schedule(
                     )
                 )
 
-    # 2. Task vs Task overlap
+    # 2. Task vs Task overlap (+ optional minimum break buffer between adjacent study blocks)
     for i in range(len(blocks)):
         a = blocks[i]
         a_s, a_e = to_minutes(a.start_time), to_minutes(a.end_time)
@@ -86,6 +106,19 @@ def validate_schedule(
                         ),
                     )
                 )
+            elif min_break_minutes > 0:
+                gap = max(b_s - a_e, a_s - b_e)
+                if 0 <= gap < min_break_minutes:
+                    conflicts.append(
+                        ConflictItem(
+                            type="short_break",
+                            block_ids=[a.id, b.id],
+                            detail=(
+                                f"{a.date}「{a.title}」({a.start_time}-{a.end_time}) 与"
+                                f"「{b.title}」({b.start_time}-{b.end_time}) 间隔仅 {gap} 分钟，需至少留出 {min_break_minutes} 分钟休息缓冲"
+                            ),
+                        )
+                    )
 
     # 3. Daily hours overload
     blocks_by_date: dict[str, list[ScheduleBlock]] = defaultdict(list)

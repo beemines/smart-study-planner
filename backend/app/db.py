@@ -59,23 +59,29 @@ def _ensure_mysql_database_exists(url: str) -> None:
     if not url.startswith("mysql"):
         return
     try:
+        import pymysql
         from sqlalchemy.engine.url import make_url
 
         parsed = make_url(url)
         db_name = parsed.database
         if not db_name:
             return
-        server_url = parsed.set(database=None)
-        tmp_engine = create_engine(server_url, future=True)
-        with tmp_engine.connect() as conn:
-            conn.execute(
-                text(
+        conn = pymysql.connect(
+            host=parsed.host or "127.0.0.1",
+            port=int(parsed.port or 3306),
+            user=parsed.username or "root",
+            password=parsed.password or "",
+            charset="utf8mb4",
+            autocommit=True,
+        )
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
                     f"CREATE DATABASE IF NOT EXISTS `{db_name}` "
                     "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
                 )
-            )
-            conn.commit()
-        tmp_engine.dispose()
+        finally:
+            conn.close()
     except Exception:
         # Proceed directly to create_all; if MySQL is unreachable, raise clearly in init_db
         pass
@@ -212,12 +218,35 @@ def list_schedule_versions(limit: int = 10) -> list[dict[str, Any]]:
     ]
 
 
-def update_latest_blocks(blocks: list[dict[str, Any]], conflicts: list[dict[str, Any]]) -> Optional[int]:
+def update_latest_blocks(
+    blocks: list[dict[str, Any]],
+    conflicts: list[dict[str, Any]],
+    max_daily_hours: Optional[float] = None,
+) -> Optional[int]:
     with SessionLocal() as session:
         row = session.query(ScheduleVersionORM).order_by(ScheduleVersionORM.id.desc()).first()
         if not row:
             return None
         row.blocks_json = json.dumps(blocks, ensure_ascii=False)
         row.conflicts_json = json.dumps(conflicts, ensure_ascii=False)
+        if max_daily_hours is not None:
+            row.max_daily_hours = max_daily_hours
+        session.commit()
+        return int(row.id)
+
+
+def update_latest_fixed_slots(
+    fixed_slots: list[dict[str, Any]],
+    conflicts: list[dict[str, Any]],
+    max_daily_hours: Optional[float] = None,
+) -> Optional[int]:
+    with SessionLocal() as session:
+        row = session.query(ScheduleVersionORM).order_by(ScheduleVersionORM.id.desc()).first()
+        if not row:
+            return None
+        row.fixed_slots_json = json.dumps(fixed_slots, ensure_ascii=False)
+        row.conflicts_json = json.dumps(conflicts, ensure_ascii=False)
+        if max_daily_hours is not None:
+            row.max_daily_hours = max_daily_hours
         session.commit()
         return int(row.id)

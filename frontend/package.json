@@ -9,15 +9,15 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@schedule-x/calendar": "^4.9.2",
-    "@schedule-x/date-picker": "^4.2.0",
-    "@schedule-x/drag-and-drop": "^3.7.3",
-    "@schedule-x/events-service": "^4.9.2",
-    "@schedule-x/theme-default": "^4.9.2",
-    "@schedule-x/vue": "^4.1.0",
+    "@ant-design/icons-vue": "^7.0.1",
+    "@fullcalendar/core": "^6.1.22",
+    "@fullcalendar/daygrid": "^6.1.22",
+    "@fullcalendar/interaction": "^6.1.22",
+    "@fullcalendar/timegrid": "^6.1.22",
+    "@fullcalendar/vue3": "^6.1.22",
+    "ant-design-vue": "^4.2.6",
     "echarts": "^5.6.0",
     "lucide-vue-next": "^0.475.0",
-    "temporal-polyfill": "^0.3.2",
     "vue": "^3.5.13"
   },
   "devDependencies": {

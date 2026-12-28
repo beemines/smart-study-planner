@@ -1,0 +1,29 @@
+{
+  "estimator": "PyTorch task_estimator.pth (已加载)",
+  "llm_model": "deepseek-chat",
+  "num_cases": 30,
+  "elapsed_sec": 41.1,
+  "metrics": {
+    "Baseline 1 (DeepSeek Zero-shot)": {
+      "conflict_rate": 60.0,
+      "overload_rate": 100.0,
+      "ddl_pass_rate": 100.0,
+      "zero_conflict_rate": 0.0,
+      "avg_rounds": 1.0
+    },
+    "Baseline 2 (DeepSeek + 1x Reflect)": {
+      "conflict_rate": 26.7,
+      "overload_rate": 100.0,
+      "ddl_pass_rate": 100.0,
+      "zero_conflict_rate": 0.0,
+      "avg_rounds": 2.0
+    },
+    "Ours (Neuro-Symbolic Agent)": {
+      "conflict_rate": 0.0,
+      "overload_rate": 33.3,
+      "ddl_pass_rate": 100.0,
+      "zero_conflict_rate": 50.0,
+      "avg_rounds": 3.5
+    }
+  }
+}

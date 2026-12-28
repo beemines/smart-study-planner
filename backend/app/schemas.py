@@ -11,6 +11,8 @@ ConflictType = Literal[
     "daily_overload",
     "after_ddl",
     "dep_order",
+    "out_of_hours",
+    "short_break",
 ]
 
 
@@ -29,7 +31,7 @@ class SubTask(BaseModel):
     title: str
     depends_on: list[str] = Field(default_factory=list)
     difficulty: DifficultyLevel = "medium"
-    est_hours: float = Field(1.5, ge=0.5, le=6.0)
+    est_hours: float = Field(1.5, ge=0.5, le=12.0)
     confidence: float = Field(0.88, ge=0.0, le=1.0)
     ddl: str = Field(..., description="YYYY-MM-DD")
     status: Literal["todo", "done"] = "todo"
@@ -46,7 +48,7 @@ class ScheduleBlock(BaseModel):
     date: str = Field(..., description="YYYY-MM-DD")
     start_time: str = Field(..., description="HH:MM")
     end_time: str = Field(..., description="HH:MM")
-    hours: float = Field(..., ge=0.5, le=6.0)
+    hours: float = Field(..., ge=0.5, le=12.0)
     difficulty: DifficultyLevel = "medium"
     confidence: float = 0.88
     ddl: str = ""
@@ -98,6 +100,7 @@ class BlockPatchRequest(BaseModel):
     hours: Optional[float] = None
     is_done: Optional[bool] = None
     is_locked: Optional[bool] = None
+    max_daily_hours: Optional[float] = None
 
 
 class SyllabusDocInfo(BaseModel):

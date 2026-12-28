@@ -95,15 +95,15 @@ class SyllabusVectorStore:
     - Otherwise uses fast local character n-gram vector cosine similarity for zero-latency boot.
     """
 
-    def __init__(self, use_bge: bool = False) -> None:
+    def __init__(self, use_bge: bool = False, shared_embedder=None) -> None:
         self.chunks: list[SyllabusChunk] = []
         self._ngram_vecs: list[dict[str, float]] = []
         self._use_bge = use_bge
-        self._embedder = None
+        self._embedder = shared_embedder
         self._dense_matrix = None
         self._faiss_index = None
 
-        if use_bge:
+        if use_bge and self._embedder is None:
             self._try_init_bge()
 
     def _try_init_bge(self) -> None:
@@ -164,12 +164,17 @@ class SyllabusVectorStore:
 
         ranked = []
         for chunk, sc in zip(self.chunks, scores):
-            if active_doc_ids and chunk.doc_id not in active_doc_ids:
+            if active_doc_ids is not None and chunk.doc_id not in active_doc_ids:
                 continue
-            if course and chunk.course != course:
+            raw_sc = float(sc)
+            # Soft boost when course matches, rather than hard-dropping cross-course semantic matches
+            if course and chunk.course == course:
+                raw_sc += 0.08
+            if self._use_bge and raw_sc < 0.48:
                 continue
-            # Scale cosine score cleanly into readable 0.65 - 0.96 range for UI clarity
-            norm_score = round(min(0.97, max(0.55, float(sc) if self._use_bge else 0.58 + float(sc) * 0.42)), 2)
+            if not self._use_bge and raw_sc < 0.12:
+                continue
+            norm_score = round(min(0.97, max(0.52, raw_sc if self._use_bge else 0.55 + raw_sc * 0.42)), 2)
             ranked.append(
                 {
                     "doc_id": chunk.doc_id,

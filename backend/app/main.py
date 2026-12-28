@@ -4,6 +4,7 @@ import json
 import os
 import time
 import uuid
+from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -39,8 +40,9 @@ app.add_middleware(
 )
 
 USE_LOCAL_BGE = os.getenv("ENABLE_LOCAL_BGE", "0") == "1"
-vector_store = SyllabusVectorStore(use_bge=USE_LOCAL_BGE)
 estimator = TaskEstimatorService()
+# Reuse the already-loaded BAAI/bge-small-zh-v1.5 model instance from estimator to save RAM & startup time
+vector_store = SyllabusVectorStore(use_bge=USE_LOCAL_BGE, shared_embedder=estimator.embedder if USE_LOCAL_BGE else None)
 
 
 @app.on_event("startup")
@@ -70,25 +72,30 @@ def health():
 
 
 @app.get("/api/demo-presets")
-def demo_presets():
+def demo_presets(start_date: str | None = None):
+    today = date.today()
+    monday = date.fromisoformat(start_date) if start_date else (today - timedelta(days=today.weekday()))
+    d = [(monday + timedelta(days=i)).isoformat() for i in range(5)]
     fixed = [
-        FixedSlot(id="f1", date="2026-01-05", start_time="14:00", end_time="16:00", title="计算机网络（固定课表）").model_dump(),
-        FixedSlot(id="f2", date="2026-01-06", start_time="10:00", end_time="12:00", title="软件工程（固定课表）").model_dump(),
-        FixedSlot(id="f3", date="2026-01-07", start_time="14:00", end_time="16:00", title="形式与政策（固定课表）").model_dump(),
-        FixedSlot(id="f4", date="2026-01-08", start_time="10:00", end_time="12:00", title="计算机网络（固定课表）").model_dump(),
+        FixedSlot(id="f1", date=d[0], start_time="14:00", end_time="16:00", title="计算机网络（固定课表）").model_dump(),
+        FixedSlot(id="f2", date=d[1], start_time="10:00", end_time="12:00", title="软件工程（固定课表）").model_dump(),
+        FixedSlot(id="f3", date=d[2], start_time="14:00", end_time="16:00", title="形势与政策（固定课表）").model_dump(),
+        FixedSlot(id="f4", date=d[3], start_time="10:00", end_time="12:00", title="计算机网络（固定课表）").model_dump(),
     ]
     return {
+        "start_date": d[0],
+        "end_date": d[4],
         "fixed_slots": fixed,
         "presets": [
             {
                 "id": "sprint",
-                "label": "场景 1：双科期末冲刺",
+                "label": "双科期末冲刺",
                 "mode": "plan",
-                "query": "下周三考深度学习、周五考操作系统，每天最多学 4 小时，深度学习基础偏弱想多排点，避开固定课表。",
+                "query": "本周三考深度学习、周五考操作系统，每天最多学 4.5 小时，深度学习基础偏弱想多排点，避开固定课表。",
             },
             {
                 "id": "replan",
-                "label": "场景 2：周三开会动态重排",
+                "label": "周三突发动态重排",
                 "mode": "replan",
                 "query": "周三晚 19:00-21:00 临时要开班会，且周五前新增一份操作系统内存管理实验报告，请锁定已完成任务局部重排。",
             },
@@ -108,12 +115,19 @@ async def upload_doc(file: UploadFile = File(...), course: str = Form("深度学
     text = ""
     if filename.lower().endswith(".pdf"):
         try:
-            import fitz  # PyMuPDF
+            import io
+            from pypdf import PdfReader
 
-            pdf = fitz.open(stream=raw, filetype="pdf")
-            text = "\n".join(page.get_text() for page in pdf)
+            reader = PdfReader(io.BytesIO(raw))
+            text = "\n".join((page.extract_text() or "") for page in reader.pages)
         except Exception:
-            text = raw.decode("utf-8", errors="ignore")
+            try:
+                import fitz  # PyMuPDF fallback
+
+                pdf = fitz.open(stream=raw, filetype="pdf")
+                text = "\n".join(page.get_text() for page in pdf)
+            except Exception:
+                text = raw.decode("utf-8", errors="ignore")
     else:
         text = raw.decode("utf-8", errors="ignore")
 
@@ -156,7 +170,7 @@ def plan_stream(req: PlanRequest):
             engine_name=req.engine,
             mode=req.mode,
             user_query=req.user_query,
-            max_daily_hours=req.max_daily_hours,
+            max_daily_hours=final_state.get("max_daily_hours", req.max_daily_hours),
             fixed_slots=final_state.get("fixed_slots", []),
             blocks=final_state.get("draft_blocks", []),
             conflicts=final_state.get("conflicts", []),
@@ -166,6 +180,7 @@ def plan_stream(req: PlanRequest):
         done_payload = {
             "type": "final",
             "version": saved,
+            "max_daily_hours": final_state.get("max_daily_hours", req.max_daily_hours),
             "fixed_slots": final_state.get("fixed_slots", []),
             "blocks": final_state.get("draft_blocks", []),
             "conflicts": final_state.get("conflicts", []),
@@ -202,13 +217,37 @@ def patch_block(block_id: str, patch: BlockPatchRequest):
     if not target:
         raise HTTPException(status_code=404, detail=f"未找到任务块 {block_id}")
 
-    for field, val in patch.model_dump(exclude_none=True).items():
+    patch_data = patch.model_dump(exclude_none=True)
+    effective_max_hours = patch_data.pop("max_daily_hours", None) or latest["max_daily_hours"]
+    for field, val in patch_data.items():
         setattr(target, field, val)
 
-    conflicts, daily_hours = validate_schedule(blocks, fixed, latest["max_daily_hours"])
-    db.update_latest_blocks([b.model_dump() for b in blocks], [c.model_dump() for c in conflicts])
+    conflicts, daily_hours = validate_schedule(blocks, fixed, effective_max_hours)
+    db.update_latest_blocks(
+        [b.model_dump() for b in blocks],
+        [c.model_dump() for c in conflicts],
+        max_daily_hours=effective_max_hours,
+    )
     return {
         "block": target.model_dump(),
+        "conflicts": [c.model_dump() for c in conflicts],
+        "daily_hours": daily_hours,
+    }
+
+
+@app.put("/api/fixed-slots")
+def replace_fixed_slots(slots: list[FixedSlot], max_daily_hours: float | None = None):
+    versions = db.list_schedule_versions(limit=1)
+    fixed_dicts = [s.model_dump() for s in slots]
+    if not versions:
+        return {"fixed_slots": fixed_dicts, "conflicts": [], "daily_hours": {}}
+    latest = versions[0]
+    effective_max = max_daily_hours if max_daily_hours is not None else latest["max_daily_hours"]
+    blocks = [ScheduleBlock(**b) for b in latest["blocks"]]
+    conflicts, daily_hours = validate_schedule(blocks, slots, effective_max)
+    db.update_latest_fixed_slots(fixed_dicts, [c.model_dump() for c in conflicts], max_daily_hours=effective_max)
+    return {
+        "fixed_slots": fixed_dicts,
         "conflicts": [c.model_dump() for c in conflicts],
         "daily_hours": daily_hours,
     }

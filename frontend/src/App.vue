@@ -1,15 +1,31 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { message, Modal, theme } from 'ant-design-vue'
+import zhCN from 'ant-design-vue/es/locale/zh_CN'
+import {
+  AimOutlined,
+  CalendarOutlined,
+  DownloadOutlined,
+  FileTextOutlined,
+  LeftOutlined,
+  PlayCircleOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  RightOutlined,
+  SwapOutlined,
+  UploadOutlined,
+} from '@ant-design/icons-vue'
+import { Moon, Sun } from 'lucide-vue-next'
 import ScheduleCalendar from './components/ScheduleCalendar.vue'
 import WorkloadChart from './components/WorkloadChart.vue'
 import AgentTracePanel from './components/AgentTracePanel.vue'
 import TaskDetailModal from './components/TaskDetailModal.vue'
 import {
   fetchDocs,
-  fetchHealth,
   fetchPresets,
   fetchVersions,
   patchBlockApi,
+  replaceFixedSlotsApi,
   streamPlanApi,
   uploadSyllabusDoc,
   validateBlocksApi,
@@ -25,18 +41,61 @@ import type {
   TraceEvent,
 } from './types'
 
+function formatISO(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function getMondayISO(refDate: Date): string {
+  const day = refDate.getDay()
+  const diff = day === 0 ? -6 : 1 - day
+  const mon = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate() + diff)
+  return formatISO(mon)
+}
+
+function addDaysISO(iso: string, delta: number): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  const dt = new Date(y, m - 1, d + delta)
+  return formatISO(dt)
+}
+
+const isDark = ref<boolean>(localStorage.getItem('ssp-theme') === 'dark')
 const engine = ref<EngineMode>('ours_api')
-const maxDailyHours = ref<number>(4.0)
+const maxDailyHours = ref<number>(4.5)
+const safeMaxHours = computed(() => {
+  const n = Number(maxDailyHours.value)
+  return Number.isFinite(n) && n >= 1 && n <= 12 ? n : 4.5
+})
 const promptText = ref<string>('')
 const running = ref<boolean>(false)
-const toastMsg = ref<string>('')
+const focusDate = ref<string>(getMondayISO(new Date()))
+const weekStartDate = computed(() => {
+  const [y, m, d] = focusDate.value.split('-').map(Number)
+  return getMondayISO(new Date(y, m - 1, d))
+})
+const weekEndDate = computed(() => addDaysISO(weekStartDate.value, 4))
 
-const backendInfo = ref<{ database?: string; rag_backend?: string; estimator_backend?: string }>({})
+type StageTab = 'timeGridWeek' | 'timeGridDay' | 'dayGridMonth' | 'workload'
+const activeStageTab = ref<StageTab>('timeGridWeek')
+
+const WEEKDAY_SHORT = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+const navDateLabel = computed(() => {
+  if (activeStageTab.value === 'dayGridMonth') {
+    const [y, m] = focusDate.value.split('-')
+    return `${y}年${m}月`
+  }
+  if (activeStageTab.value === 'timeGridDay') {
+    const [y, m, d] = focusDate.value.split('-').map(Number)
+    const wd = WEEKDAY_SHORT[new Date(y, m - 1, d).getDay()]
+    return `${focusDate.value.slice(5).replace('-', '/')} ${wd}`
+  }
+  const s = weekStartDate.value.slice(5).replace('-', '/')
+  const e = addDaysISO(weekStartDate.value, 6).slice(5).replace('-', '/')
+  return `${s} - ${e}`
+})
+
 const presets = ref<DemoPreset[]>([])
 const docs = ref<SyllabusDoc[]>([])
 const activeDocIds = ref<string[]>([])
-const versions = ref<ScheduleVersion[]>([])
-const activeVersionLabel = ref<string>('v1')
 
 const fixedSlots = ref<FixedSlot[]>([])
 const blocks = ref<ScheduleBlock[]>([])
@@ -50,16 +109,156 @@ const selectedBlock = computed(
   () => blocks.value.find((b) => b.id === selectedBlockId.value) || null
 )
 
+// 8 curated random palettes for generated study tasks (distinct, harmonious, no adjacent repeats)
+const RANDOM_PALETTE_CLASSES = [
+  'fc-ev-c0',
+  'fc-ev-c1',
+  'fc-ev-c2',
+  'fc-ev-c3',
+  'fc-ev-c4',
+  'fc-ev-c5',
+  'fc-ev-c6',
+  'fc-ev-c7',
+]
+
+const blockColorMap = ref<Record<string, string>>({})
+
+function assignRandomColors(list: ScheduleBlock[], forceShuffle = false) {
+  const next: Record<string, string> = forceShuffle ? {} : { ...blockColorMap.value }
+  let pool = [...RANDOM_PALETTE_CLASSES].sort(() => Math.random() - 0.5)
+  let prevColor = ''
+  for (const b of list) {
+    if (!forceShuffle && next[b.id]) {
+      prevColor = next[b.id]
+      continue
+    }
+    if (pool.length === 0) {
+      pool = [...RANDOM_PALETTE_CLASSES].sort(() => Math.random() - 0.5)
+    }
+    let pickIdx = pool.findIndex((c) => c !== prevColor)
+    if (pickIdx === -1) pickIdx = 0
+    const [chosen] = pool.splice(pickIdx, 1)
+    next[b.id] = chosen
+    prevColor = chosen
+  }
+  blockColorMap.value = next
+}
+
+// Add custom fixed slot modal (Google Calendar / Notion Calendar style single-click time selects)
+const fixedModalOpen = ref(false)
+const newFixed = ref({
+  title: '',
+  date: focusDate.value,
+  start_time: '08:00',
+  end_time: '10:00',
+})
+
+const TIME_SLOT_OPTIONS = (() => {
+  const opts: Array<{ value: string; label: string }> = []
+  for (let m = 8 * 60; m <= 22 * 60; m += 15) {
+    const t = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+    opts.push({ value: t, label: t })
+  }
+  return opts
+})()
+
+const startTimeOptions = TIME_SLOT_OPTIONS.slice(0, -2) // 08:00 .. 21:30
+const endTimeOptions = computed(() =>
+  TIME_SLOT_OPTIONS.filter((o) => o.value > newFixed.value.start_time)
+)
+
+function handleFixedStartChange(val: string) {
+  newFixed.value.start_time = val
+  if (newFixed.value.end_time <= val) {
+    const [h, m] = val.split(':').map(Number)
+    const nextEnd = Math.min(22 * 60, h * 60 + m + 120)
+    newFixed.value.end_time = `${String(Math.floor(nextEnd / 60)).padStart(2, '0')}:${String(nextEnd % 60).padStart(2, '0')}`
+  }
+}
+
+const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const fixedDateOptions = computed(() =>
+  WEEKDAY_LABELS.map((w, i) => {
+    const dt = addDaysISO(weekStartDate.value, i)
+    return { value: dt, label: `${w} ${dt.slice(5).replace('-', '/')}` }
+  })
+)
+
 const totalHours = computed(() =>
   blocks.value.reduce((acc, b) => acc + b.hours, 0).toFixed(1)
 )
 const doneCount = computed(() => blocks.value.filter((b) => b.is_done).length)
+const donePercent = computed(() =>
+  blocks.value.length ? Math.round((doneCount.value / blocks.value.length) * 100) : 0
+)
 
-function showToast(msg: string) {
-  toastMsg.value = msg
-  setTimeout(() => {
-    if (toastMsg.value === msg) toastMsg.value = ''
-  }, 2800)
+const sliderMarks = {
+  2: '2h',
+  4: '4h',
+  8: '8h',
+  12: '12h',
+}
+
+const engineOptions = [
+  { value: 'ours_api', label: 'DeepSeek + 反思闭环' },
+  { value: 'ours_lora', label: 'Colab Qwen2.5-7B LoRA' },
+  { value: 'baseline_zero', label: 'Zero-shot 基线对比' },
+]
+
+const stageTabOptions = [
+  { label: '周视图', value: 'timeGridWeek' },
+  { label: '日视图', value: 'timeGridDay' },
+  { label: '月视图', value: 'dayGridMonth' },
+  { label: '负荷分布', value: 'workload' },
+]
+
+const antTheme = computed(() => ({
+  algorithm: isDark.value ? theme.darkAlgorithm : theme.defaultAlgorithm,
+  token: {
+    colorPrimary: isDark.value ? '#3b82f6' : '#1677ff',
+    borderRadius: 6,
+    colorBgContainer: isDark.value ? '#161920' : '#ffffff',
+    colorBgElevated: isDark.value ? '#1e222b' : '#ffffff',
+    colorBorderSecondary: isDark.value ? '#272c38' : '#e5e7eb',
+    fontSize: 13,
+  },
+}))
+
+function toggleTheme() {
+  isDark.value = !isDark.value
+  localStorage.setItem('ssp-theme', isDark.value ? 'dark' : 'light')
+}
+
+function shiftNav(dir: -1 | 1) {
+  if (activeStageTab.value === 'dayGridMonth') {
+    const [y, m] = focusDate.value.split('-').map(Number)
+    const next = new Date(y, m - 1 + dir, 1)
+    focusDate.value = formatISO(next)
+  } else if (activeStageTab.value === 'timeGridDay') {
+    focusDate.value = addDaysISO(focusDate.value, dir)
+  } else {
+    focusDate.value = addDaysISO(weekStartDate.value, dir * 7)
+  }
+  newFixed.value.date = weekStartDate.value
+}
+
+function jumpActivePlanWeek() {
+  if (blocks.value.length > 0 && blocks.value[0].date) {
+    const [y, m, d] = blocks.value[0].date.split('-').map(Number)
+    focusDate.value = getMondayISO(new Date(y, m - 1, d))
+  } else {
+    focusDate.value = getMondayISO(new Date())
+  }
+  newFixed.value.date = weekStartDate.value
+}
+
+function handleMaxHoursChange(val: number | string | null) {
+  if (val === null || val === '') return
+  const num = Number(val)
+  if (!Number.isFinite(num)) return
+  const clamped = Math.max(1, Math.min(12, Math.round(num * 2) / 2))
+  maxDailyHours.value = clamped
+  revalidateLocal()
 }
 
 function toggleDoc(id: string) {
@@ -70,20 +269,123 @@ function toggleDoc(id: string) {
   }
 }
 
-async function handleFileUpload(e: Event) {
-  const input = e.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
+async function handleBeforeUpload(file: File) {
   try {
-    const course = file.name.includes('操作') ? '操作系统' : '深度学习'
+    const cleanName = file.name.replace(/\.[^.]+$/, '')
+    const course = cleanName.includes('操作')
+      ? '操作系统'
+      : cleanName.includes('深度')
+        ? '深度学习'
+        : cleanName.slice(0, 40)
     const res = await uploadSyllabusDoc(file, course)
     docs.value = [res.doc, ...docs.value]
     activeDocIds.value = [...activeDocIds.value, res.doc.id]
-    showToast(`已入库《${res.doc.filename}》(${res.doc.chunk_count} 段向量切片)`)
+    message.success(`已入库《${res.doc.filename}》（${res.doc.chunk_count} 段向量切片）`)
   } catch (err: any) {
-    showToast(`上传失败：${err.message}`)
-  } finally {
-    input.value = ''
+    message.error(`上传失败：${err.message}`)
+  }
+  return false
+}
+
+async function persistFixedSlots(nextSlots: FixedSlot[]) {
+  fixedSlots.value = nextSlots
+  try {
+    const res = await replaceFixedSlotsApi(nextSlots, safeMaxHours.value)
+    conflicts.value = res.conflicts
+    dailyHours.value = res.daily_hours
+  } catch {
+    await revalidateLocal()
+  }
+}
+
+async function addCustomFixedSlot() {
+  const title = newFixed.value.title.trim()
+  if (!title) {
+    message.warning('请输入固定日程名称')
+    return
+  }
+  const { start_time, end_time } = newFixed.value
+  if (!start_time || !end_time) {
+    message.warning('请选择起止时间')
+    return
+  }
+  if (start_time < '08:00' || end_time > '22:00') {
+    message.warning('固定日程时间需在日历可展示时段 08:00 - 22:00 内')
+    return
+  }
+  if (start_time >= end_time) {
+    message.warning('结束时间必须晚于开始时间')
+    return
+  }
+  const clashExisting = fixedSlots.value.find(
+    (f) => f.date === newFixed.value.date && start_time < f.end_time && f.start_time < end_time
+  )
+  if (clashExisting) {
+    message.warning(`与已有固定日程「${clashExisting.title}」(${clashExisting.start_time}-${clashExisting.end_time}) 时间重叠`)
+    return
+  }
+  const next: FixedSlot[] = [
+    ...fixedSlots.value,
+    {
+      id: `fx_custom_${Date.now()}`,
+      date: newFixed.value.date,
+      start_time,
+      end_time,
+      title,
+      is_new: false,
+    },
+  ]
+  newFixed.value.title = ''
+  fixedModalOpen.value = false
+  await persistFixedSlots(next)
+  message.success(`已添加固定日程「${title}」(${newFixed.value.date} ${start_time}-${end_time})`)
+}
+
+async function clearAllFixedSlots() {
+  fixedModalOpen.value = false
+  await persistFixedSlots([])
+  message.info('已清空全部固定课表')
+}
+
+async function restoreDemoFixedSlots() {
+  try {
+    const p = await fetchPresets(weekStartDate.value)
+    fixedModalOpen.value = false
+    await persistFixedSlots(p.fixed_slots)
+    message.success('已恢复本周示例固定课表')
+  } catch {
+    message.error('恢复失败')
+  }
+}
+
+function handleSelectFixed(fixedId: string) {
+  const target = fixedSlots.value.find((f) => f.id === fixedId)
+  if (!target) return
+  Modal.confirm({
+    title: '管理固定日程',
+    content: `确定删除「${target.title}」（${target.date} ${target.start_time}-${target.end_time}）吗？`,
+    okText: '删除',
+    okType: 'danger',
+    cancelText: '取消',
+    async onOk() {
+      const next = fixedSlots.value.filter((f) => f.id !== fixedId)
+      await persistFixedSlots(next)
+      message.success(`已删除「${target.title}」`)
+    },
+  })
+}
+
+async function hydrateDefaultsIfEmpty() {
+  if (docs.value.length > 0 && presets.value.length > 0) return
+  try {
+    const [p, d] = await Promise.all([fetchPresets(weekStartDate.value), fetchDocs()])
+    if (presets.value.length === 0) presets.value = p.presets
+    if (docs.value.length === 0) {
+      docs.value = d.docs
+      activeDocIds.value = d.docs.map((x) => x.id)
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -93,15 +395,19 @@ async function runAgent(mode: 'plan' | 'replan' = 'plan') {
   trace.value = []
 
   try {
+    await hydrateDefaultsIfEmpty()
+    // On fresh plan, keep user's permanent fixed slots and clear temporary LLM-extracted slots from prior runs
+    const requestFixedSlots =
+      mode === 'plan' ? fixedSlots.value.filter((f) => !f.is_new) : fixedSlots.value
     await streamPlanApi(
       {
-        user_query: promptText.value || '下周三考深度学习、周五考操作系统，每天最多学 4 小时',
+        user_query: promptText.value || '本周三考深度学习、周五考操作系统，每天最多学 4.5 小时',
         mode,
         engine: engine.value,
-        start_date: '2026-01-05',
-        end_date: '2026-01-09',
-        max_daily_hours: maxDailyHours.value,
-        fixed_slots: fixedSlots.value,
+        start_date: weekStartDate.value,
+        end_date: weekEndDate.value,
+        max_daily_hours: safeMaxHours.value,
+        fixed_slots: requestFixedSlots,
         existing_blocks: mode === 'replan' ? blocks.value : [],
         active_doc_ids: activeDocIds.value,
       },
@@ -110,24 +416,25 @@ async function runAgent(mode: 'plan' | 'replan' = 'plan') {
           trace.value = [...trace.value, ev]
         },
         onFinal(data) {
-          activeVersionLabel.value = data.version.version_label
+          if (typeof data.max_daily_hours === 'number' && Number.isFinite(data.max_daily_hours)) {
+            maxDailyHours.value = data.max_daily_hours
+          }
           fixedSlots.value = data.fixed_slots
           blocks.value = data.blocks
+          assignRandomColors(data.blocks, mode === 'plan')
           conflicts.value = data.conflicts
           dailyHours.value = data.daily_hours
           retryCount.value = data.retry_count
-          showToast(
-            data.conflicts.length === 0
-              ? `排程 ${data.version.version_label} 完成：0 冲突通过硬约束校验！`
-              : `检出 ${data.conflicts.length} 处冲突，可点击自动反思修复`
-          )
+          if (data.conflicts.length === 0) {
+            message.success('排程已更新，0 冲突通过硬约束校验')
+          } else {
+            message.warning(`检出 ${data.conflicts.length} 处硬约束冲突`)
+          }
         },
       }
     )
-    const verRes = await fetchVersions()
-    versions.value = verRes.versions
   } catch (err: any) {
-    showToast(`请求失败，请确认 FastAPI 后端已启动：${err.message}`)
+    message.error(`连接后端失败：${err.message}`)
   } finally {
     running.value = false
   }
@@ -141,36 +448,52 @@ function applyPreset(preset: DemoPreset) {
   runAgent(preset.mode)
 }
 
-function loadVersion(v: ScheduleVersion) {
-  activeVersionLabel.value = v.version_label
+function loadLatestVersion(v: ScheduleVersion) {
   engine.value = v.engine
   maxDailyHours.value = v.max_daily_hours
   promptText.value = v.user_query
-  fixedSlots.value = v.fixed_slots
-  blocks.value = v.blocks
-  conflicts.value = v.conflicts
-  trace.value = v.trace
-  retryCount.value = v.retry_count
+  fixedSlots.value = v.fixed_slots || []
+  blocks.value = v.blocks || []
+  assignRandomColors(blocks.value, false)
+  conflicts.value = v.conflicts || []
+  trace.value = v.trace || []
+  retryCount.value = v.retry_count || 0
+  if (blocks.value.length > 0 && blocks.value[0].date) {
+    const [y, m, d] = blocks.value[0].date.split('-').map(Number)
+    focusDate.value = getMondayISO(new Date(y, m - 1, d))
+    newFixed.value.date = weekStartDate.value
+  }
   revalidateLocal()
 }
 
 async function revalidateLocal() {
   if (!blocks.value.length) return
   try {
-    const res = await validateBlocksApi(blocks.value, fixedSlots.value, maxDailyHours.value)
-    conflicts.value = res.conflicts
-    dailyHours.value = res.daily_hours
+    const res = await validateBlocksApi(blocks.value, fixedSlots.value, safeMaxHours.value)
+    if (Array.isArray(res.conflicts)) {
+      conflicts.value = res.conflicts
+    }
+    if (res.daily_hours) {
+      dailyHours.value = res.daily_hours
+    }
   } catch {
-    // ignore transient errors
+    // ignore transient validation errors
   }
 }
 
-async function handleDragBlock(payload: { id: string; date: string; start_time: string; end_time: string }) {
+async function handleDragBlock(payload: {
+  id: string
+  date: string
+  start_time: string
+  end_time: string
+  hours: number
+}) {
   const target = blocks.value.find((b) => b.id === payload.id)
   if (!target) return
   target.date = payload.date
   target.start_time = payload.start_time
   target.end_time = payload.end_time
+  target.hours = payload.hours
   target.is_moved = true
 
   try {
@@ -178,14 +501,16 @@ async function handleDragBlock(payload: { id: string; date: string; start_time: 
       date: payload.date,
       start_time: payload.start_time,
       end_time: payload.end_time,
+      hours: payload.hours,
+      max_daily_hours: safeMaxHours.value,
     })
     conflicts.value = res.conflicts
     dailyHours.value = res.daily_hours
-    showToast(
-      res.conflicts.length === 0
-        ? '已同步至 MySQL：0 冲突'
-        : `拖拽后触发 ${res.conflicts.length} 处硬约束冲突！`
-    )
+    if (res.conflicts.length === 0) {
+      message.success(`已调整至 ${payload.date} ${payload.start_time}-${payload.end_time}（0 冲突）`)
+    } else {
+      message.warning(`调整后触发 ${res.conflicts.length} 处硬约束冲突`)
+    }
   } catch {
     await revalidateLocal()
   }
@@ -195,26 +520,29 @@ async function handleToggleDone(blk: ScheduleBlock) {
   blk.is_done = !blk.is_done
   blk.is_locked = blk.is_done
   try {
-    const res = await patchBlockApi(blk.id, { is_done: blk.is_done, is_locked: blk.is_locked })
+    const res = await patchBlockApi(blk.id, {
+      is_done: blk.is_done,
+      is_locked: blk.is_locked,
+      max_daily_hours: safeMaxHours.value,
+    })
     conflicts.value = res.conflicts
     dailyHours.value = res.daily_hours
-    showToast(blk.is_done ? `已标记完成并写入 MySQL：${blk.title}` : `已恢复待办：${blk.title}`)
+    message.success(blk.is_done ? `已完成并锁定：${blk.title}` : `已恢复待办：${blk.title}`)
   } catch {
-    showToast('本地状态已更新')
+    message.info('状态已更新')
   }
 }
 
-async function handleAdjustHours(payload: { block: ScheduleBlock; delta: number }) {
-  const next = Math.max(0.5, Math.min(4.0, Number((payload.block.hours + payload.delta).toFixed(1))))
-  payload.block.hours = next
-  // Also shift end_time accordingly
+async function handleAdjustHours(payload: { block: ScheduleBlock; hours: number }) {
+  payload.block.hours = payload.hours
   const [sh, sm] = payload.block.start_time.split(':').map(Number)
-  const endMin = sh * 60 + sm + Math.round(next * 60)
+  const endMin = Math.min(22 * 60, sh * 60 + sm + Math.round(payload.hours * 60))
   payload.block.end_time = `${String(Math.floor(endMin / 60)).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`
   try {
     const res = await patchBlockApi(payload.block.id, {
-      hours: next,
+      hours: payload.hours,
       end_time: payload.block.end_time,
+      max_daily_hours: safeMaxHours.value,
     })
     conflicts.value = res.conflicts
     dailyHours.value = res.daily_hours
@@ -231,285 +559,442 @@ function autoFixConflicts() {
 
 onMounted(async () => {
   try {
-    const [h, p, d, v] = await Promise.all([
-      fetchHealth(),
-      fetchPresets(),
+    const [p, d, v] = await Promise.all([
+      fetchPresets(weekStartDate.value),
       fetchDocs(),
       fetchVersions(),
     ])
-    backendInfo.value = h
-    fixedSlots.value = p.fixed_slots
     presets.value = p.presets
     docs.value = d.docs
     activeDocIds.value = d.docs.map((x) => x.id)
-    versions.value = v.versions
 
     if (v.versions.length > 0) {
-      loadVersion(v.versions[0])
-    } else if (p.presets.length > 0) {
-      promptText.value = p.presets[0].query
-      await runAgent('plan')
+      loadLatestVersion(v.versions[0])
+    } else {
+      fixedSlots.value = p.fixed_slots
+      if (p.presets.length > 0) {
+        promptText.value = p.presets[0].query
+        await runAgent('plan')
+      }
     }
   } catch {
-    showToast('未连接到后端服务，请先在 backend/ 目录启动 uvicorn app.main:app --port 8000')
+    message.error('未连接到后端服务，请确认 8000 端口已启动')
   }
 })
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-100 text-slate-900">
-    <div class="max-w-[1440px] mx-auto px-4 py-4 space-y-4">
-      <!-- Header -->
-      <header class="rounded-2xl bg-gradient-to-r from-slate-900 via-blue-900 to-blue-600 text-white px-5 py-4 shadow-lg flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center font-extrabold text-sm">
-            AI
+  <a-config-provider :locale="zhCN" :theme="antTheme">
+    <div
+      :class="[
+        isDark ? 'theme-dark' : '',
+        'lg:h-screen lg:overflow-hidden min-h-screen w-full flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]',
+      ]"
+    >
+      <!-- Minimalist Flat Top Bar (48px) -->
+      <header class="h-12 shrink-0 bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] px-4 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-7 h-7 rounded-md bg-[var(--text-primary)] text-[var(--bg-surface)] flex items-center justify-center shrink-0">
+            <CalendarOutlined class="text-[13px]" />
           </div>
-          <div>
-            <div class="flex flex-wrap items-center gap-2">
-              <h1 class="text-lg font-bold tracking-tight">智能日程与学习计划规划器</h1>
-              <span class="text-xs px-2.5 py-0.5 rounded-full bg-white/15 border border-white/25 text-blue-100">
-                Vue 3 + Schedule-X + FastAPI + LangGraph + {{ (backendInfo.database || 'MySQL').toUpperCase() }}
-              </span>
-            </div>
-            <p class="text-xs text-blue-100 mt-0.5">
-              RAG: {{ backendInfo.rag_backend || '本地向量检索' }} · 估时: {{ backendInfo.estimator_backend || 'PyTorch MLP' }}
-            </p>
-          </div>
+          <span class="text-[14px] font-semibold tracking-tight text-[var(--text-primary)] truncate">
+            Smart Study Planner
+          </span>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2 text-xs">
-          <select
-            v-model="engine"
-            class="bg-white/15 border border-white/30 text-white rounded-xl px-3 py-1.5 font-medium focus:outline-none"
-            @change="runAgent('plan')"
-          >
-            <option value="ours_api" class="text-slate-900">Ours · DeepSeek API + 反思闭环</option>
-            <option value="ours_lora" class="text-slate-900">Ours · Colab Pro Qwen2.5-7B LoRA</option>
-            <option value="baseline_zero" class="text-slate-900">Baseline · Zero-shot 直出 (无校验)</option>
-          </select>
+        <div class="flex items-center gap-2 shrink-0">
+          <a-select
+            v-model:value="engine"
+            :options="engineOptions"
+            size="small"
+            class="!w-44"
+            @change="() => runAgent('plan')"
+          />
 
-          <select
-            v-if="versions.length"
-            class="bg-white/15 border border-white/30 text-white rounded-xl px-3 py-1.5 font-medium focus:outline-none"
-            :value="activeVersionLabel"
-            @change="
-              (e) => {
-                const v = versions.find((x) => x.version_label === (e.target as HTMLSelectElement).value)
-                if (v) loadVersion(v)
-              }
-            "
-          >
-            <option v-for="v in versions" :key="v.id" :value="v.version_label" class="text-slate-900">
-              历史版本 {{ v.version_label }} ({{ v.mode }})
-            </option>
-          </select>
+          <a-tooltip :title="isDark ? '切换浅色模式' : '切换深色模式'">
+            <button
+              type="button"
+              :aria-label="isDark ? '切换浅色模式' : '切换深色模式'"
+              class="w-7 h-7 rounded-md border inline-flex items-center justify-center transition-colors cursor-pointer"
+              :class="
+                isDark
+                  ? 'bg-[#1e222b] border-[#323846] text-[#f3f4f6] hover:bg-[#282e3b]'
+                  : 'bg-white border-[#d9dde3] text-[#374151] hover:bg-[#f3f4f6] hover:text-[#111827]'
+              "
+              @click="toggleTheme"
+            >
+              <Sun v-if="isDark" :size="14" :stroke-width="2" />
+              <Moon v-else :size="14" :stroke-width="2" />
+            </button>
+          </a-tooltip>
 
-          <a
-            href="/api/export/ics"
-            class="px-3.5 py-1.5 rounded-xl bg-white text-blue-900 font-bold hover:bg-blue-50 transition"
-          >
+          <a-button size="small" href="/api/export/ics">
+            <template #icon><DownloadOutlined /></template>
             导出 .ics
-          </a>
+          </a-button>
         </div>
       </header>
 
-      <!-- Main Dual-Column Workbench -->
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <!-- Left Sidebar (4 cols) -->
-        <aside class="lg:col-span-4 space-y-4">
-          <!-- Panel 1: Hard Constraints & Syllabus Docs -->
-          <section class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
+      <!-- Responsive Full-Viewport Workspace -->
+      <div class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+        <!-- Left Sidebar -->
+        <aside class="w-full lg:w-[330px] xl:w-[350px] shrink-0 lg:h-full lg:overflow-y-auto thin-scroll border-b lg:border-b-0 lg:border-r border-[var(--border-hairline)] p-3.5 space-y-3 bg-[var(--bg-canvas)]">
+          <!-- Panel 1: Planning Prompt -->
+          <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
             <div class="flex items-center justify-between">
-              <h2 class="text-sm font-bold text-slate-900">① 硬约束与考纲知识库 (RAG)</h2>
-              <label class="text-xs font-bold text-blue-600 hover:underline cursor-pointer">
-                + 上传考纲 PDF/MD
-                <input type="file" accept=".pdf,.md,.txt" class="hidden" @change="handleFileUpload" />
-              </label>
+              <span class="text-[13px] font-semibold text-[var(--text-primary)]">学习目标与排程</span>
+              <span class="text-[11px] text-[var(--text-muted)]">支持任意科目与日期</span>
             </div>
 
-            <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1.5">
-              <div class="flex items-center justify-between text-xs">
-                <span class="text-slate-600">每日学习时长上限（防过载约束）</span>
-                <span class="font-mono font-bold text-blue-600">{{ maxDailyHours.toFixed(1) }} h/天</span>
-              </div>
-              <input
-                v-model.number="maxDailyHours"
-                type="range"
-                min="2.5"
-                max="6"
-                step="0.5"
-                class="w-full accent-blue-600 cursor-pointer"
-                @input="revalidateLocal"
-              />
-            </div>
-
-            <div class="flex flex-wrap gap-1.5">
-              <button
-                v-for="doc in docs"
-                :key="doc.id"
-                class="text-xs px-2.5 py-1 rounded-lg border transition font-medium"
-                :class="
-                  activeDocIds.includes(doc.id)
-                    ? 'bg-blue-50 border-blue-300 text-blue-700'
-                    : 'bg-slate-50 border-slate-200 text-slate-400 line-through'
-                "
-                @click="toggleDoc(doc.id)"
-              >
-                📄 {{ doc.filename }} ({{ doc.chunk_count }}段)
-              </button>
-            </div>
-          </section>
-
-          <!-- Panel 2: Prompt & Presets -->
-          <section class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
-            <div class="flex items-center justify-between">
-              <h2 class="text-sm font-bold text-slate-900">② 自然语言目标 / 突发重排</h2>
-              <span class="text-xs text-slate-400">一键答辩演示</span>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
+            <div v-if="presets.length" class="flex flex-wrap gap-1.5">
+              <a-button
                 v-for="p in presets"
                 :key="p.id"
-                class="text-left text-xs font-bold px-3 py-2 rounded-xl border transition"
-                :class="
-                  p.mode === 'plan'
-                    ? 'bg-blue-50 border-blue-300 text-blue-700 hover:bg-blue-100'
-                    : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
-                "
+                size="small"
                 @click="applyPreset(p)"
               >
-                {{ p.mode === 'plan' ? '🚀 ' : '⚡ ' }}{{ p.label }}
-              </button>
+                <template #icon>
+                  <AimOutlined v-if="p.mode === 'plan'" />
+                  <SwapOutlined v-else />
+                </template>
+                {{ p.label }}
+              </a-button>
             </div>
 
-            <textarea
-              v-model="promptText"
-              rows="3"
-              class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed focus:outline-none focus:border-blue-500"
-              placeholder="输入考试科目、截止日期或突发变动..."
+            <a-textarea
+              v-model:value="promptText"
+              :rows="3"
+              placeholder="输入任意科目、考试/作业截止日、突发会议（如：周三考高数、周五交数据库实验、周二下午有体育课）..."
+              class="!text-[12.5px]"
             />
 
-            <div class="flex items-center justify-end gap-2">
-              <button
-                class="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 text-amber-800 text-xs font-bold hover:bg-amber-100 transition disabled:opacity-50"
+            <div class="flex items-center justify-end gap-2 pt-0.5">
+              <a-button
+                size="small"
                 :disabled="running || blocks.length === 0"
                 @click="runAgent('replan')"
               >
-                ⚡ 局部重排
-              </button>
-              <button
-                class="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 transition disabled:opacity-50"
-                :disabled="running"
+                <template #icon><ReloadOutlined /></template>
+                局部重排
+              </a-button>
+              <a-button
+                size="small"
+                type="primary"
+                :loading="running"
                 @click="runAgent('plan')"
               >
-                {{ running ? 'Agent 规划中...' : '▶ 运行 LangGraph Agent' }}
-              </button>
+                <template #icon><PlayCircleOutlined /></template>
+                {{ running ? '规划中' : '生成计划' }}
+              </a-button>
             </div>
-          </section>
+          </div>
 
-          <!-- Panel 3: SSE Trace -->
+          <!-- Panel 2: Constraints & RAG Docs -->
+          <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 space-y-3">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <span class="text-[13px] font-semibold text-[var(--text-primary)]">每日学习时长上限</span>
+                <div class="inline-flex items-center gap-1 shrink-0">
+                  <a-input-number
+                    :value="safeMaxHours"
+                    :min="1"
+                    :max="12"
+                    :step="0.5"
+                    :precision="1"
+                    size="small"
+                    class="!w-[68px]"
+                    @change="handleMaxHoursChange"
+                  />
+                  <span class="text-xs text-[var(--text-muted)]">h/天</span>
+                </div>
+              </div>
+
+              <a-slider
+                :value="safeMaxHours"
+                :min="1"
+                :max="12"
+                :step="0.5"
+                :tooltip-open="false"
+                :marks="sliderMarks"
+                class="codex-slider"
+                @change="(v: any) => handleMaxHoursChange(v)"
+              />
+            </div>
+
+            <div class="border-t border-[var(--border-hairline)] pt-3">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-[13px] font-semibold text-[var(--text-primary)]">考纲知识库</span>
+                <a-upload
+                  accept=".pdf,.md,.txt"
+                  :show-upload-list="false"
+                  :before-upload="handleBeforeUpload"
+                >
+                  <a-button type="link" size="small" class="!px-0 !h-auto !text-xs">
+                    <template #icon><UploadOutlined /></template>
+                    上传考纲
+                  </a-button>
+                </a-upload>
+              </div>
+
+              <div class="space-y-1.5">
+                <div
+                  v-for="doc in docs"
+                  :key="doc.id"
+                  class="flex items-center justify-between px-2.5 py-1.5 rounded-md border text-xs cursor-pointer transition-colors"
+                  :class="
+                    activeDocIds.includes(doc.id)
+                      ? 'border-[#1677ff]/50 bg-[#1677ff]/10 text-[var(--text-primary)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                  "
+                  @click="toggleDoc(doc.id)"
+                >
+                  <span class="inline-flex items-center gap-1.5 truncate">
+                    <FileTextOutlined
+                      :class="activeDocIds.includes(doc.id) ? 'text-[#1677ff]' : ''"
+                    />
+                    <span class="truncate">{{ doc.filename }}</span>
+                  </span>
+                  <span class="text-[11px] tabular-nums shrink-0 ml-2 opacity-75">
+                    {{ doc.chunk_count }}段
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 3: Agent Trace -->
           <AgentTracePanel :trace="trace" :running="running" :conflict-count="conflicts.length" />
         </aside>
 
-        <!-- Right Main Stage (8 cols) -->
-        <main class="lg:col-span-8 space-y-4">
-          <!-- KPI Row -->
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div class="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-sm">
-              <div class="text-xs text-slate-500">硬约束校验 (Validator)</div>
-              <div
-                class="text-base font-extrabold mt-1"
-                :class="conflicts.length === 0 ? 'text-emerald-600' : 'text-red-600'"
-              >
-                {{ conflicts.length === 0 ? '0 冲突 · 通过' : `检出 ${conflicts.length} 冲突` }}
+        <!-- Right Main Canvas -->
+        <main class="flex-1 min-w-0 min-h-0 flex flex-col p-3.5 gap-3 overflow-hidden">
+          <!-- Compact Unified Metric Strip -->
+          <div class="shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 py-2.5 grid grid-cols-2 sm:grid-cols-4 gap-3 items-center">
+            <div class="sm:border-r sm:border-[var(--border-hairline)] sm:pr-3">
+              <div class="text-[11px] text-[var(--text-muted)]">硬约束状态</div>
+              <div class="mt-0.5">
+                <a-badge
+                  v-if="conflicts.length === 0"
+                  status="success"
+                  text="0 冲突 · 通过"
+                  class="!font-semibold !text-[13px]"
+                />
+                <a-badge
+                  v-else
+                  status="error"
+                  :text="`${conflicts.length} 处冲突`"
+                  class="!font-semibold !text-[13px]"
+                />
               </div>
             </div>
-            <div class="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-sm">
-              <div class="text-xs text-slate-500">本周复习总工时</div>
-              <div class="text-base font-extrabold font-mono mt-1 text-slate-900">{{ totalHours }} h</div>
-            </div>
-            <div class="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-sm">
-              <div class="text-xs text-slate-500">反思重排收敛</div>
-              <div class="text-base font-extrabold font-mono mt-1 text-blue-600">
-                第 {{ retryCount + 1 }} 轮 ({{ activeVersionLabel }})
+
+            <div class="sm:border-r sm:border-[var(--border-hairline)] sm:pr-3">
+              <div class="text-[11px] text-[var(--text-muted)]">本周总工时</div>
+              <div class="text-[15px] font-semibold text-[var(--text-primary)] tabular-nums">
+                {{ totalHours }} <span class="text-xs font-normal text-[var(--text-muted)]">h</span>
               </div>
             </div>
-            <div class="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-sm">
-              <div class="text-xs text-slate-500">已完成任务进度</div>
-              <div class="text-base font-extrabold font-mono mt-1 text-slate-900">
-                {{ doneCount }} / {{ blocks.length }} 项
+
+            <div class="sm:border-r sm:border-[var(--border-hairline)] sm:pr-3">
+              <div class="text-[11px] text-[var(--text-muted)]">反思收敛轮次</div>
+              <div class="text-[14px] font-semibold text-[var(--text-primary)] tabular-nums">
+                第 {{ retryCount + 1 }} 轮
               </div>
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between text-[11px] text-[var(--text-muted)] mb-1">
+                <span>完成进度</span>
+                <span class="font-medium text-[var(--text-primary)] tabular-nums">
+                  {{ doneCount }}/{{ blocks.length }} ({{ donePercent }}%)
+                </span>
+              </div>
+              <a-progress
+                :percent="donePercent"
+                :show-info="false"
+                :stroke-width="5"
+                :stroke-color="isDark ? '#3b82f6' : '#1677ff'"
+                :trail-color="isDark ? '#272c38' : '#e5e7eb'"
+                class="!mb-0"
+              />
             </div>
           </div>
 
-          <!-- Conflict Alert Banner -->
-          <div
+          <!-- Conditional Conflict Alert -->
+          <a-alert
             v-if="conflicts.length > 0"
-            class="rounded-2xl border-2 border-red-300 bg-red-50 px-4 py-3 space-y-2 text-xs"
+            type="error"
+            show-icon
+            class="shrink-0 !rounded-lg !py-2"
           >
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="font-bold text-red-700">⚠️ 硬约束校验器检出排程冲突（Symbolic Validator）</span>
-              <button
-                class="px-3.5 py-1.5 rounded-lg bg-blue-600 text-white font-bold hover:bg-blue-700 transition"
-                @click="autoFixConflicts"
-              >
-                ✨ 触发 LangGraph 自动反思修复
-              </button>
-            </div>
-            <ul class="list-disc pl-5 text-red-900 space-y-0.5">
-              <li v-for="(c, idx) in conflicts" :key="idx">{{ c.detail }}</li>
-            </ul>
-          </div>
+            <template #message>
+              <div class="flex items-center justify-between gap-3 flex-nowrap text-xs min-w-0">
+                <span class="font-semibold truncate" :title="conflicts[0]?.detail">
+                  检出 {{ conflicts.length }} 处排程冲突：{{ conflicts[0]?.detail }}
+                </span>
+                <a-button type="primary" danger size="small" class="shrink-0" @click="autoFixConflicts">
+                  自动反思修复
+                </a-button>
+              </div>
+            </template>
+          </a-alert>
 
-          <!-- Schedule-X Calendar Panel -->
-          <section class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 class="text-sm font-bold text-slate-900">
-                  ④ Schedule-X 交互式周视图日历（支持拖拽调整时间 + 点击查看考纲溯源与估时）
-                </h2>
-                <p class="text-xs text-slate-500 mt-0.5">
-                  蓝=深度学习 · 紫=操作系统 · 绿=已完成 · 橙=重排 Diff · 红=冲突 · 灰=固定课表
-                </p>
+          <!-- Main Adaptive Card -->
+          <div class="flex-1 min-h-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 flex flex-col gap-2.5 overflow-hidden">
+            <!-- View Switcher + Week Navigator + Dynamic Course Legend -->
+            <div class="shrink-0 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <a-segmented
+                  v-model:value="activeStageTab"
+                  :options="stageTabOptions"
+                  size="small"
+                />
+
+                <!-- Context-Aware Date Navigator -->
+                <div class="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1 py-0.5 text-xs">
+                  <button
+                    type="button"
+                    class="w-5 h-5 inline-flex items-center justify-center rounded hover:bg-[var(--bg-surface)] text-[var(--text-secondary)] cursor-pointer"
+                    @click="shiftNav(-1)"
+                  >
+                    <LeftOutlined class="text-[10px]" />
+                  </button>
+                  <button
+                    type="button"
+                    class="px-1.5 text-[11.5px] font-medium tabular-nums text-[var(--text-primary)] cursor-pointer"
+                    title="点击回到当前计划周"
+                    @click="jumpActivePlanWeek"
+                  >
+                    {{ navDateLabel }}
+                  </button>
+                  <button
+                    type="button"
+                    class="w-5 h-5 inline-flex items-center justify-center rounded hover:bg-[var(--bg-surface)] text-[var(--text-secondary)] cursor-pointer"
+                    @click="shiftNav(1)"
+                  >
+                    <RightOutlined class="text-[10px]" />
+                  </button>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2.5 text-[11.5px] text-[var(--text-secondary)]">
+                <template v-if="activeStageTab !== 'workload'">
+                  <span class="inline-flex items-center gap-1">
+                    <span class="w-2 h-2 rounded-full bg-[#1677ff]"></span>学习任务(随机色)
+                  </span>
+                  <span class="inline-flex items-center gap-1">
+                    <span class="w-2 h-2 rounded-full bg-[#10b981]"></span>已完成
+                  </span>
+                  <span class="inline-flex items-center gap-1">
+                    <span class="w-2 h-2 rounded-full bg-[#ef4444]"></span>冲突
+                  </span>
+                  <span class="inline-flex items-center gap-1" title="点击日历上任意灰色块可删除">
+                    <span class="w-2 h-2 rounded-full bg-[#94a3b8]"></span>固定
+                  </span>
+                  <a-button size="small" @click="fixedModalOpen = true">
+                    <template #icon><PlusOutlined /></template>
+                    固定日程
+                  </a-button>
+                </template>
+                <span v-else class="text-[11.5px] text-[var(--text-secondary)]">
+                  虚线为每日上限 {{ safeMaxHours.toFixed(1) }}h/天
+                </span>
               </div>
             </div>
-            <ScheduleCalendar
-              :blocks="blocks"
-              :fixed-slots="fixedSlots"
-              :conflicts="conflicts"
-              @select-block="(id) => (selectedBlockId = id)"
-              @drag-block="handleDragBlock"
-            />
-          </section>
 
-          <!-- ECharts Daily Workload Panel -->
-          <section class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-2">
-            <div class="flex items-center justify-between">
-              <h2 class="text-sm font-bold text-slate-900">⑤ ECharts 每日学习负荷统计（红虚线为单日上限）</h2>
-              <span class="text-xs text-slate-500">拖动左侧滑块实时联动校验</span>
+            <!-- Adaptive Calendar or Workload Chart -->
+            <div class="flex-1 min-h-[420px] lg:min-h-0 overflow-hidden">
+              <ScheduleCalendar
+                v-if="activeStageTab !== 'workload'"
+                :blocks="blocks"
+                :fixed-slots="fixedSlots"
+                :conflicts="conflicts"
+                :view-mode="activeStageTab"
+                :focus-date="focusDate"
+                :block-color-map="blockColorMap"
+                @select-block="(id) => (selectedBlockId = id)"
+                @select-fixed="handleSelectFixed"
+                @drag-block="handleDragBlock"
+              />
+              <WorkloadChart
+                v-else
+                :daily-hours="dailyHours"
+                :max-daily-hours="safeMaxHours"
+                :is-dark="isDark"
+                :week-start-date="weekStartDate"
+              />
             </div>
-            <WorkloadChart :daily-hours="dailyHours" :max-daily-hours="maxDailyHours" />
-          </section>
+          </div>
         </main>
       </div>
-    </div>
 
-    <!-- Task Detail Modal -->
-    <TaskDetailModal
-      :block="selectedBlock"
-      @close="selectedBlockId = null"
-      @toggle-done="handleToggleDone"
-      @adjust-hours="handleAdjustHours"
-    />
+      <!-- Right Slide-out Task Drawer -->
+      <TaskDetailModal
+        :block="selectedBlock"
+        @close="selectedBlockId = null"
+        @toggle-done="handleToggleDone"
+        @adjust-hours="handleAdjustHours"
+      />
 
-    <!-- Toast -->
-    <div
-      v-if="toastMsg"
-      class="fixed bottom-5 right-5 z-50 bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xl"
-    >
-      {{ toastMsg }}
+      <!-- Manage Fixed Class / Meeting Modal -->
+      <a-modal
+        v-model:open="fixedModalOpen"
+        title="管理固定课表 / 不可移动日程"
+        ok-text="添加并校验"
+        cancel-text="取消"
+        :width="400"
+        @ok="addCustomFixedSlot"
+      >
+        <div class="space-y-3 pt-2">
+          <div>
+            <div class="text-xs text-[var(--text-secondary)] mb-1">日程名称</div>
+            <a-input
+              v-model:value="newFixed.title"
+              placeholder="例如：概率论课、体育课、实验室例会"
+            />
+          </div>
+          <div>
+            <div class="text-xs text-[var(--text-secondary)] mb-1">日期</div>
+            <a-select
+              v-model:value="newFixed.date"
+              :options="fixedDateOptions"
+              class="w-full"
+            />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <div class="text-xs text-[var(--text-secondary)] mb-1">开始时间</div>
+              <a-select
+                :value="newFixed.start_time"
+                :options="startTimeOptions"
+                show-search
+                class="w-full"
+                @change="(v: any) => handleFixedStartChange(String(v))"
+              />
+            </div>
+            <div>
+              <div class="text-xs text-[var(--text-secondary)] mb-1">结束时间</div>
+              <a-select
+                v-model:value="newFixed.end_time"
+                :options="endTimeOptions"
+                show-search
+                class="w-full"
+              />
+            </div>
+          </div>
+          <div class="flex items-center justify-between pt-2 border-t border-[var(--border-hairline)] text-xs">
+            <span class="text-[var(--text-muted)]">提示：点击日历上任意灰色块可单独删除</span>
+            <div class="flex items-center gap-2">
+              <a-button type="link" size="small" class="!px-0 !text-xs" @click="restoreDemoFixedSlots">
+                恢复示例
+              </a-button>
+              <a-button type="link" danger size="small" class="!px-0 !text-xs" @click="clearAllFixedSlots">
+                全部清空
+              </a-button>
+            </div>
+          </div>
+        </div>
+      </a-modal>
     </div>
-  </div>
+  </a-config-provider>
 </template>
