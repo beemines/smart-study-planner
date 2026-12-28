@@ -163,18 +163,34 @@ class SyllabusVectorStore:
             scores = [_cosine_dict(q_vec, v) for v in self._ngram_vecs]
 
         ranked = []
+        q_lower = query.lower()
         for chunk, sc in zip(self.chunks, scores):
             if active_doc_ids is not None and chunk.doc_id not in active_doc_ids:
                 continue
             raw_sc = float(sc)
-            # Soft boost when course matches, rather than hard-dropping cross-course semantic matches
-            if course and chunk.course == course:
-                raw_sc += 0.08
-            if self._use_bge and raw_sc < 0.48:
-                continue
-            if not self._use_bge and raw_sc < 0.12:
-                continue
-            norm_score = round(min(0.97, max(0.52, raw_sc if self._use_bge else 0.55 + raw_sc * 0.42)), 2)
+            # Determine whether this chunk's course/filename explicitly matches the query or target course
+            c_lower = (chunk.course or "").lower()
+            fn_lower = (chunk.filename or "").lower()
+            course_match = bool(
+                (course and c_lower and (course.lower() in c_lower or c_lower in course.lower()))
+                or (c_lower and len(c_lower) >= 2 and c_lower in q_lower)
+                or (fn_lower and len(fn_lower) >= 4 and fn_lower.split(".")[0] in q_lower)
+            )
+            if course_match:
+                if self._use_bge and raw_sc < 0.45:
+                    continue
+                if not self._use_bge and raw_sc < 0.10:
+                    continue
+                adj_sc = raw_sc + 0.08
+            else:
+                # Strict high-similarity bar for cross-course chunks to prevent RAG subject-leakage!
+                if self._use_bge and raw_sc < 0.70:
+                    continue
+                if not self._use_bge and raw_sc < 0.35:
+                    continue
+                adj_sc = raw_sc
+
+            norm_score = round(min(0.97, max(0.52, adj_sc if self._use_bge else 0.55 + adj_sc * 0.42)), 2)
             ranked.append(
                 {
                     "doc_id": chunk.doc_id,

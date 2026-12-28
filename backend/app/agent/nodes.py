@@ -74,6 +74,23 @@ def _build_default_subtasks(query: str, dates: list[str], mode: str) -> list[Sub
     return base_tasks
 
 
+def _extract_max_daily_hours_from_query(q: str) -> float | None:
+    """Extracts explicit daily hour limit from Chinese or English natural-language prompts."""
+    patterns = [
+        r"每[天日][^\d]{0,10}?(?:最多|至多|不超过|上限|只|仅|限制)[^\d]{0,8}?(\d+(?:\.\d+)?)\s*(?:个?小时|h|H|hrs?)",
+        r"(?:最多|至多|不超过|上限)[^\d]{0,8}?(?:学(?:习)?|复习)?\s*(\d+(?:\.\d+)?)\s*(?:个?小时|h|H)\s*(?:/|每)?[天日]?",
+        r"(?:max(?:imum)?|up\s+to|at\s+most|limit)\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)(?:\s*(?:per|a|\/)\s*day)?",
+        r"(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\s*(?:per|a|\/)\s*day",
+    ]
+    for pat in patterns:
+        m = re.search(pat, q, flags=re.IGNORECASE)
+        if m:
+            val = float(m.group(1))
+            if 1.0 <= val <= 12.0:
+                return round(val * 2) / 2
+    return None
+
+
 def _try_llm_parse_and_decompose(
     user_query: str,
     dates: list[str],
@@ -81,7 +98,7 @@ def _try_llm_parse_and_decompose(
     existing_blocks: list[dict[str, Any]],
     syllabus_context: str,
     max_daily_hours: float = 4.5,
-) -> tuple[list[SubTask], list[FixedSlot], str | None, str | None] | None:
+) -> tuple[list[SubTask], list[FixedSlot], str | None, str | None, float | None] | None:
     """
     Uses DeepSeek JSON mode to dynamically decompose ANY arbitrary study goal/subjects
     into structured SubTasks (with DDL & prerequisite DAG) and extract any newly mentioned
@@ -112,13 +129,17 @@ def _try_llm_parse_and_decompose(
             if not b.get("is_done")
         ]
 
-        # Adapt task decomposition depth to the user's daily study budget!
+        # Mathematically align subtask count to total available budget (days * max_daily_hours)
+        # so the LLM doesn't over-generate 20h+ of tasks for a 17.5h weekly budget!
+        weekly_budget = len(dates) * max_daily_hours
+        hi_n = max(4, min(14, int(weekly_budget // 2.1)))
+        lo_n = max(3, hi_n - 2)
         if max_daily_hours >= 6.5:
-            target_count_hint = "10~14 个深度复习子任务（覆盖基础梳理、各章专项手算/推导、多套真题演练与错题二刷，充分利用每日高学习预算）"
-        elif max_daily_hours <= 3.0:
-            target_count_hint = "5~7 个高性价比核心必考子任务（紧扣高频考点，避免超过每日紧凑上限）"
+            target_count_hint = f"{lo_n}~{hi_n} 个深度复习子任务（覆盖基础梳理、各章专项手算/推导、多套真题演练与错题二刷）"
+        elif max_daily_hours <= 3.5:
+            target_count_hint = f"{lo_n}~{hi_n} 个精简核心子任务（总工时必须控制在 {weekly_budget * 0.85:.1f}h 以内，切勿拆太多导致每日超载）"
         else:
-            target_count_hint = "7~10 个结构化学习子任务（包含概念复习、习题推导与真题模拟）"
+            target_count_hint = f"{lo_n}~{hi_n} 个结构化学习子任务（包含概念复习、习题推导与真题模拟，总工时不超过 {weekly_budget * 0.85:.1f}h）"
 
         client = OpenAI(api_key=api_key, base_url=base_url)
         sys_prompt = (
@@ -126,14 +147,16 @@ def _try_llm_parse_and_decompose(
             "{\n"
             '  "work_start": "08:30",\n'
             '  "work_end": "22:30",\n'
+            '  "max_daily_hours": null,\n'
             '  "new_fixed_slots": [{"date": "YYYY-MM-DD", "start_time": "HH:MM", "end_time": "HH:MM", "title": "..."}],\n'
             '  "subtasks": [{"id": "t1", "course": "科目名", "title": "具体可执行的学习子任务", "depends_on": [], "ddl": "YYYY-MM-DD"}]\n'
             "}\n"
             "规则：\n"
-            f"1. 结合用户每日学习预算（{max_daily_hours:.1f}h/天），按真实科目与截止日期拆解 {target_count_hint}（遵守合理先修 depends_on，ddl 必须落在 dates 内）。\n"
-            "2. 日常作息边界（如“11点起床、中午健身、下午才学习”→ work_start 设为 \"14:00”；“晚上8点后打游戏/9点后睡觉”→ work_end 设为 \"20:00\"/\"21:00”）必须通过 work_start / work_end 表达，**绝对不要**把起床、吃饭、午休、日常健身、睡觉生成为重复的 new_fixed_slots 塞满日历！\n"
-            "3. 只有具体日期的外部安排（如“周三晚 19:00-21:00 班会”“周三上午 10:00-12:00 篮球赛”“周四下午 14:00-16:00 项目答辩”）才写入 new_fixed_slots；没有则返回 []。\n"
-            "4. 当 mode=='replan' 时，保留 existing_done_tasks（原样保留 id）和受影响的已有任务，仅针对新增需求增补或微调。"
+            f"1. **严格只拆解 user_query 中明确提到的科目**（严禁把 matched_syllabus_snippets 里用户未提及的其他无关科目塞进 subtasks！仅当考纲片段与用户所提科目一致时才参考其考点）。结合每日学习预算（{max_daily_hours:.1f}h/天），拆解 {target_count_hint}（遵守合理先修 depends_on，ddl 必须落在 dates 内）。\n"
+            "2. 若 user_query 明确说明了每日学习时长上限（如“每天最多只学 2 小时”或“Max 4.5 hours per day”），将数值填入 max_daily_hours（1.0~12.0），否则填 null。\n"
+            "3. 日常作息边界（如“11点起床、中午健身、下午才学习”→ work_start 设为 \"14:00”；“晚上8点后打游戏/9点后睡觉”→ work_end 设为 \"20:00\"/\"21:00”）必须通过 work_start / work_end 表达，**绝对不要**把起床、吃饭、午休、日常健身、睡觉生成为重复的 new_fixed_slots 塞满日历！\n"
+            "4. 只有具体日期的外部安排（如“周三晚 19:00-21:00 班会”“周三上午 10:00-12:00 篮球赛”“周四下午 14:00-16:00 项目答辩”）才写入 new_fixed_slots；没有则返回 []。\n"
+            "5. 当 mode=='replan' 时，保留 existing_done_tasks（原样保留 id）和受影响的已有任务，仅针对新增需求增补或微调。"
         )
         payload = {
             "mode": mode,
@@ -201,8 +224,13 @@ def _try_llm_parse_and_decompose(
         if parsed_ws and parsed_we and parsed_ws >= parsed_we:
             parsed_ws, parsed_we = None, None
 
+        parsed_max_h: float | None = None
+        raw_mh = raw.get("max_daily_hours")
+        if isinstance(raw_mh, (int, float)) and 1.0 <= float(raw_mh) <= 12.0:
+            parsed_max_h = round(float(raw_mh) * 2) / 2
+
         if len(parsed_tasks) >= 2:
-            return parsed_tasks, new_fixed, parsed_ws, parsed_we
+            return parsed_tasks, new_fixed, parsed_ws, parsed_we, parsed_max_h
         return None
     except Exception:
         return None
@@ -476,6 +504,71 @@ def _pack_schedule_locally(
             if placed:
                 break
 
+        if not placed and t.est_hours >= 1.5:
+            # Smart Bin-Packing Split: if a >=1.5h block cannot fit whole under tight non-divisible cap (e.g. 3.5h/day),
+            # split cleanly into two valid parts (e.g. 1.0h+1.0h or 1.0h+0.5h) across spare days!
+            for part1_h in (1.0, 0.5):
+                part2_h = round(t.est_hours - part1_h, 2)
+                if part2_h < 0.5:
+                    continue
+                p1_blk = None
+                p2_blk = None
+                for dt in balanced_dates:
+                    if day_hours.get(dt, 0.0) + part1_h > max_daily_hours + 1e-6:
+                        continue
+                    for st_m in candidate_starts:
+                        en_m = st_m + int(part1_h * 60)
+                        if st_m < w_start or en_m > w_end or (dt, st_m) < min_key:
+                            continue
+                        if any(fx.date == dt and intervals_overlap(st_m, en_m, to_minutes(fx.start_time), to_minutes(fx.end_time)) for fx in fixed_slots):
+                            continue
+                        if any(b.date == dt and intervals_overlap(st_m - 15, en_m + 15, to_minutes(b.start_time), to_minutes(b.end_time)) for b in blocks):
+                            continue
+                        p1_blk = ScheduleBlock(
+                            id=f"blk_{t.id}_a", task_id=f"{t.id}_a", course=t.course, title=f"{t.title}（上）",
+                            date=dt, start_time=minutes_to_hhmm(st_m), end_time=minutes_to_hhmm(en_m),
+                            hours=part1_h, difficulty=t.difficulty, confidence=t.confidence, ddl=t.ddl,
+                            depends_on=t.depends_on, rag_excerpt=t.rag_excerpt, rag_source=t.rag_source,
+                            rag_similarity=t.rag_similarity, is_done=(t.status == "done"), is_moved=(len(locked_blocks) > 0),
+                        )
+                        break
+                    if p1_blk:
+                        break
+                if p1_blk:
+                    p1_end_key = (p1_blk.date, to_minutes(p1_blk.end_time) + 15)
+                    temp_hours = dict(day_hours)
+                    temp_hours[p1_blk.date] = round(temp_hours.get(p1_blk.date, 0.0) + part1_h, 2)
+                    cand_days2 = sorted([d for d in valid_dates if d >= p1_blk.date], key=lambda d: (temp_hours.get(d, 0.0), d))
+                    for dt in cand_days2:
+                        if temp_hours.get(dt, 0.0) + part2_h > max_daily_hours + 1e-6:
+                            continue
+                        for st_m in candidate_starts:
+                            en_m = st_m + int(part2_h * 60)
+                            if st_m < w_start or en_m > w_end or (dt, st_m) < p1_end_key:
+                                continue
+                            if any(fx.date == dt and intervals_overlap(st_m, en_m, to_minutes(fx.start_time), to_minutes(fx.end_time)) for fx in fixed_slots):
+                                continue
+                            if any(b.date == dt and intervals_overlap(st_m - 15, en_m + 15, to_minutes(b.start_time), to_minutes(b.end_time)) for b in blocks + [p1_blk]):
+                                continue
+                            p2_blk = ScheduleBlock(
+                                id=f"blk_{t.id}", task_id=t.id, course=t.course, title=f"{t.title}（下）",
+                                date=dt, start_time=minutes_to_hhmm(st_m), end_time=minutes_to_hhmm(en_m),
+                                hours=part2_h, difficulty=t.difficulty, confidence=t.confidence, ddl=t.ddl,
+                                depends_on=[p1_blk.task_id], rag_excerpt=t.rag_excerpt, rag_source=t.rag_source,
+                                rag_similarity=t.rag_similarity, is_done=(t.status == "done"), is_moved=(len(locked_blocks) > 0),
+                            )
+                            break
+                        if p2_blk:
+                            break
+                if p1_blk and p2_blk:
+                    blocks.extend([p1_blk, p2_blk])
+                    placed_by_task[p1_blk.task_id] = p1_blk
+                    placed_by_task[t.id] = p2_blk
+                    day_hours[p1_blk.date] = round(day_hours.get(p1_blk.date, 0.0) + part1_h, 2)
+                    day_hours[p2_blk.date] = round(day_hours.get(p2_blk.date, 0.0) + part2_h, 2)
+                    placed = True
+                    break
+
         if not placed:
             # Relax only daily_hours cap if total required hours exceed capacity,
             # while STILL strictly avoiding time overlaps, fixed classes, and prerequisite inversions!
@@ -559,13 +652,11 @@ def make_nodes(vector_store: SyllabusVectorStore, estimator: TaskEstimatorServic
         q = state.get("user_query", "")
         active_ids = state.get("active_doc_ids") if state.get("active_doc_ids") else None
 
-        # Respect explicit daily hour limit stated in natural-language query (e.g. "每天最多学 4.5 小时")
+        # Respect explicit daily hour limit stated in natural-language query (Chinese & English)
         max_h = float(state.get("max_daily_hours", 4.0))
-        m_cap = re.search(r"每[天日](?:最多|不超过|上限|至多)\s*(?:学(?:习)?)?\s*(\d+(?:\.\d+)?)\s*(?:小时|h|H)", q)
-        if m_cap:
-            parsed_h = float(m_cap.group(1))
-            if 1.0 <= parsed_h <= 12.0:
-                max_h = round(parsed_h * 2) / 2
+        regex_h = _extract_max_daily_hours_from_query(q)
+        if regex_h is not None:
+            max_h = regex_h
 
         # Pre-search syllabus chunks relevant to the user's overall query so LLM decomposition is grounded in RAG
         query_hits = vector_store.search(q, course=None, active_doc_ids=active_ids, top_k=4)
@@ -585,7 +676,9 @@ def make_nodes(vector_store: SyllabusVectorStore, estimator: TaskEstimatorServic
         work_end = state.get("work_end", "22:30")
         dynamic_subtasks: list[dict[str, Any]] = []
         if llm_parsed is not None:
-            parsed_tasks, extracted_fixed, parsed_ws, parsed_we = llm_parsed
+            parsed_tasks, extracted_fixed, parsed_ws, parsed_we, parsed_mh = llm_parsed
+            if regex_h is None and parsed_mh is not None:
+                max_h = parsed_mh
             if parsed_ws:
                 work_start = parsed_ws
             if parsed_we:
