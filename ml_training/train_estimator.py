@@ -328,54 +328,62 @@ def train(epochs: int = 30, batch_size: int = 32, lr: float = 2e-3) -> None:
     metrics_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\nSaved metrics summary -> {metrics_path}")
 
-    # Plot publication-grade 3-panel curves for README & PPT
+    # Plot publication-grade 3-panel curves (Chinese labels) for README & PPT
     hist = res_ours["history"]
     xs = list(range(1, epochs + 1))
 
+    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "PingFang SC", "DejaVu Sans"]
+    plt.rcParams["axes.unicode_minus"] = False
     plt.rcParams.update({"font.size": 10})
-    fig, axes = plt.subplots(1, 3, figsize=(14.5, 4.2), dpi=180)
+    fig, axes = plt.subplots(1, 3, figsize=(15.0, 4.4), dpi=180)
     fig.patch.set_facecolor("white")
 
     # Panel 1: Multi-Task Loss
-    axes[0].plot(xs, hist["train_loss"], label="Train Loss", color="#2563eb", linewidth=2.0)
-    axes[0].plot(xs, hist["val_loss"], label="Val Loss (Unseen Courses)", color="#f97316", linewidth=2.0)
-    axes[0].axvline(res_ours["best_epoch"], color="#94a3b8", linestyle=":", linewidth=1.2, label=f"Best Ep ({res_ours['best_epoch']})")
-    axes[0].set_title("Multi-Task Loss (CE + SmoothL1)", fontweight="bold")
-    axes[0].set_xlabel("Epoch")
-    axes[0].set_ylabel("Loss")
+    axes[0].plot(xs, hist["train_loss"], label="训练集损失 (Train Loss)", color="#2563eb", linewidth=2.0)
+    axes[0].plot(xs, hist["val_loss"], label="未见学科验证损失 (Val Loss)", color="#f97316", linewidth=2.0)
+    axes[0].axvline(
+        res_ours["best_epoch"],
+        color="#94a3b8",
+        linestyle=":",
+        linewidth=1.3,
+        label=f"最优保存轮次 (第 {res_ours['best_epoch']} 轮)",
+    )
+    axes[0].set_title("多任务联合损失 (交叉熵 + SmoothL1)", fontweight="bold")
+    axes[0].set_xlabel("训练轮次 (Epoch)")
+    axes[0].set_ylabel("损失值 (Loss)")
     axes[0].legend(frameon=True, fontsize=8.5)
     axes[0].grid(alpha=0.25)
 
     # Panel 2: Difficulty Classification Accuracy
-    axes[1].plot(xs, hist["train_acc"], label="Train Acc", color="#93c5fd", linewidth=1.6, linestyle="--")
-    axes[1].plot(xs, hist["val_acc"], label="Val Acc (Unseen Courses)", color="#059669", linewidth=2.2)
+    axes[1].plot(xs, hist["train_acc"], label="训练集准确率", color="#93c5fd", linewidth=1.6, linestyle="--")
+    axes[1].plot(xs, hist["val_acc"], label="未见学科验证集准确率", color="#059669", linewidth=2.2)
     axes[1].axhline(
         res_ours["test"]["acc"],
         color="#047857",
         linestyle=":",
         linewidth=1.6,
-        label=f"Held-Out Test Acc ({res_ours['test']['acc']:.1f}%)",
+        label=f"独立未见测试集准确率 ({res_ours['test']['acc']:.1f}%)",
     )
-    axes[1].set_title("Difficulty Classification Accuracy", fontweight="bold")
-    axes[1].set_xlabel("Epoch")
-    axes[1].set_ylabel("Accuracy (%)")
+    axes[1].set_title("任务难度三分类准确率", fontweight="bold")
+    axes[1].set_xlabel("训练轮次 (Epoch)")
+    axes[1].set_ylabel("准确率 (%)")
     axes[1].set_ylim(max(40, min(hist["val_acc"]) - 8), 102)
     axes[1].legend(frameon=True, fontsize=8.5, loc="lower right")
     axes[1].grid(alpha=0.25)
 
     # Panel 3: Study Duration MAE
-    axes[2].plot(xs, hist["train_mae"], label="Train MAE", color="#fcd34d", linewidth=1.6, linestyle="--")
-    axes[2].plot(xs, hist["val_mae"], label="Val MAE (Unseen Courses)", color="#d97706", linewidth=2.2)
+    axes[2].plot(xs, hist["train_mae"], label="训练集平均误差", color="#fcd34d", linewidth=1.6, linestyle="--")
+    axes[2].plot(xs, hist["val_mae"], label="未见学科验证集误差", color="#d97706", linewidth=2.2)
     axes[2].axhline(
         res_ours["test"]["mae"],
         color="#b45309",
         linestyle=":",
         linewidth=1.6,
-        label=f"Held-Out Test MAE ({res_ours['test']['mae']:.2f}h)",
+        label=f"独立未见测试集误差 ({res_ours['test']['mae']:.2f}h)",
     )
-    axes[2].set_title("Duration Regression MAE (Hours)", fontweight="bold")
-    axes[2].set_xlabel("Epoch")
-    axes[2].set_ylabel("MAE (hours)")
+    axes[2].set_title("学习时长预测平均绝对误差 (MAE)", fontweight="bold")
+    axes[2].set_xlabel("训练轮次 (Epoch)")
+    axes[2].set_ylabel("平均误差 (小时)")
     axes[2].legend(frameon=True, fontsize=8.5, loc="upper right")
     axes[2].grid(alpha=0.25)
 

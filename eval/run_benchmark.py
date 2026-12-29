@@ -152,19 +152,32 @@ def main() -> None:
         ),
         encoding="utf-8",
     )
+    print(f"\nSaved JSON -> {out_json}")
+    plot_benchmark_chart(results, EVAL_DIR / "benchmark_results.png")
 
-    # Plot PPT-ready chart
-    labels = list(results.keys())
-    conflict_rates = [results[k]["conflict_rate"] for k in labels]
-    overload_rates = [results[k]["overload_rate"] for k in labels]
-    zero_conf_rates = [results[k]["zero_conflict_rate"] for k in labels]
+
+def plot_benchmark_chart(metrics: dict[str, dict], out_png: Path) -> None:
+    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "PingFang SC", "DejaVu Sans"]
+    plt.rcParams["axes.unicode_minus"] = False
+
+    cn_label_map = {
+        "Baseline 1 (DeepSeek Zero-shot)": "基准方案 1\n(纯 DeepSeek 一次生成)",
+        "Baseline 2 (DeepSeek + 1x Reflect)": "基准方案 2\n(DeepSeek + 1 轮反思)",
+        "Ours (Neuro-Symbolic Agent)": "本文方案\n(神经-符号反思 Agent)",
+    }
+    raw_keys = list(metrics.keys())
+    labels = [cn_label_map.get(k.replace("\n", " "), k) for k in raw_keys]
+    conflict_rates = [metrics[k]["conflict_rate"] for k in raw_keys]
+    overload_rates = [metrics[k]["overload_rate"] for k in raw_keys]
+    zero_conf_rates = [metrics[k]["zero_conflict_rate"] for k in raw_keys]
 
     x = np.arange(len(labels))
     w = 0.25
-    fig, ax = plt.subplots(figsize=(9.6, 4.4))
-    b1 = ax.bar(x - w, conflict_rates, w, label="Time/Class Conflict Rate (%) ↓", color="#dc2626")
-    b2 = ax.bar(x, overload_rates, w, label="Daily Overload Rate (%) ↓", color="#d97706")
-    b3 = ax.bar(x + w, zero_conf_rates, w, label="100% Conflict-Free Rate (%) ↑", color="#059669")
+    fig, ax = plt.subplots(figsize=(10.0, 4.6), dpi=180)
+    fig.patch.set_facecolor("white")
+    b1 = ax.bar(x - w, conflict_rates, w, label="时间 / 课表冲突率 (%) ↓ 越低越好", color="#dc2626")
+    b2 = ax.bar(x, overload_rates, w, label="单日学习超载率 (%) ↓ 越低越好", color="#d97706")
+    b3 = ax.bar(x + w, zero_conf_rates, w, label="100% 零冲突通过率 (%) ↑ 越高越好", color="#059669")
 
     for bars in (b1, b2, b3):
         for bar in bars:
@@ -176,23 +189,26 @@ def main() -> None:
                 textcoords="offset points",
                 ha="center",
                 va="bottom",
-                fontsize=9,
+                fontsize=9.5,
                 fontweight="bold",
             )
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels, fontsize=10)
-    ax.set_ylim(0, 115)
-    ax.set_ylabel("Percentage (%)")
-    ax.set_title("Smart Study Planner · 30-Case Benchmark (DeepSeek + PyTorch Estimator)")
-    ax.legend(loc="upper right")
+    ax.set_ylim(0, 118)
+    ax.set_ylabel("占比 (%)")
+    ax.set_title("Smart Study Planner · 30 场景真实消融评测对比 (DeepSeek + PyTorch 估时)", fontweight="bold")
+    ax.legend(loc="upper right", frameon=True, fontsize=9)
     ax.grid(axis="y", alpha=0.3)
     plt.tight_layout()
-    out_png = EVAL_DIR / "benchmark_results.png"
-    plt.savefig(out_png, dpi=180)
-    print(f"\nSaved JSON -> {out_json}")
+    plt.savefig(out_png, dpi=180, bbox_inches="tight")
+    plt.close(fig)
     print(f"Saved Chart -> {out_png}")
 
 
 if __name__ == "__main__":
-    main()
+    if "--plot-only" in sys.argv:
+        data = json.loads((EVAL_DIR / "benchmark_results.json").read_text(encoding="utf-8"))
+        plot_benchmark_chart(data["metrics"], EVAL_DIR / "benchmark_results.png")
+    else:
+        main()
