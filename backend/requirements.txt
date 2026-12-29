@@ -9,8 +9,10 @@ cryptography>=42.0.0
 langgraph>=0.2.0
 langchain-core>=0.3.0
 openai>=1.50.0
-pymupdf>=1.24.0
-# 以下为本地真实 BGE 向量检索与 PyTorch 估时推理可选依赖（也可在 Colab Pro 训练后下载 .pth）
-# sentence-transformers>=3.0.0
-# faiss-cpu>=1.8.0
-# torch>=2.4.0
+pypdf>=5.0.0
+numpy>=1.26.0
+pytest>=8.0.0
+httpx>=0.27.0
+# 本地真实 BGE 稠密语义检索与 PyTorch 任务估时模型推理依赖（如仅用轻量兜底模式可注释）
+sentence-transformers>=3.0.0
+torch>=2.4.0

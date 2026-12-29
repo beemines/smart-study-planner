@@ -1,5 +1,5 @@
 """
-Local / Colab 30-Case Benchmark Runner (Real DeepSeek API + Real PyTorch Estimator + LangGraph)
+Local 30-Case Benchmark Runner (Real DeepSeek API + Real PyTorch Estimator + LangGraph)
 Compares:
   1. Baseline 1: DeepSeek Zero-shot (single pass, no reflection)
   2. Baseline 2: DeepSeek + Reflection (LLM-only, 1 reflection round)

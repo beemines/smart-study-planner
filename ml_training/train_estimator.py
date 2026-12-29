@@ -14,7 +14,7 @@ PyTorch Multi-Task Study Task Estimator (`TaskEstimatorNet`)
     2) MLP w/o Dropout (dropout=0.0)
     3) Full Multi-Task MLP (ReLU + Dropout=0.2, Ours)
 
-Runs in ~20s on local NVIDIA RTX 4060 GPU (or Colab Pro GPU).
+Runs in ~20s on local NVIDIA RTX 4060 GPU (or CPU fallback).
 Outputs:
   - ml_training/artifacts/task_estimator.pth
   - ml_training/artifacts/training_curves.png

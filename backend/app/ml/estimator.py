@@ -10,7 +10,7 @@ ARTIFACT_PATH = Path(__file__).resolve().parents[3] / "ml_training" / "artifacts
 
 class TaskEstimatorService:
     """
-    Loads the PyTorch multi-task MLP (`task_estimator.pth`, trained on Colab Pro or local RTX 4060)
+    Loads the PyTorch multi-task MLP (`task_estimator.pth`, trained on local RTX 4060 GPU)
     to predict task difficulty (easy/medium/hard) and estimated study hours.
     Falls back cleanly to a deterministic domain heuristic before the weights are trained.
     """
@@ -74,7 +74,7 @@ class TaskEstimatorService:
                 hrs = max(0.5, min(4.0, round(float(hours_pred[0].item()) * 2) / 2))
                 return diff, hrs, conf
 
-        # Domain heuristic fallback before Colab Pro .pth is placed in ml_training/artifacts/
+        # Domain heuristic fallback before trained .pth is placed in ml_training/artifacts/
         t = task_text.lower()
         hard_kw = ["transformer", "cnn", "resnet", "真题", "模拟", "虚拟内存", "分页", "推导", "实验报告"]
         easy_kw = ["单词", "概念", "目录", "文件系统", "磁盘", "笔记", "回顾"]

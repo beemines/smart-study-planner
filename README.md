@@ -102,7 +102,7 @@ flowchart LR
 | **后端服务** | FastAPI · Pydantic v2 · SQLAlchemy 2.0 · PyMySQL · `pypdf` · Server-Sent Events (SSE) |
 | **数据持久层** | MySQL 8.0（`InnoDB` / `utf8mb4_unicode_ci`，启动自动建库建表） |
 | **AI 与深度学习** | LangGraph (`StateGraph`) · PyTorch · `sentence-transformers` (`BAAI/bge-small-zh-v1.5`) · OpenAI 兼容 API（DeepSeek / Qwen） |
-| **训练与评测环境** | 本地 NVIDIA RTX 4060 Laptop GPU (8GB) · 可选扩展至 Google Colab Pro (T4 / L4 / A100) |
+| **训练与评测环境** | 本地 NVIDIA RTX 4060 Laptop GPU (8GB) · PyTorch CUDA 12.8 |
 
 ---
 
@@ -263,13 +263,11 @@ smart-study-planner/
 ├── ml_training/
 │   ├── generate_dataset.py          # 跨学科零泄漏多样化学习任务数据构造脚本
 │   ├── train_estimator.py           # 本地 RTX 4060 PyTorch 训练与三组消融脚本
-│   ├── train_estimator_colab.ipynb  # Colab Pro 训练 Notebook
 │   ├── data/                        # study_tasks_{train,val,test}.csv (668 条)
 │   └── artifacts/                   # task_estimator.pth / training_curves.png / estimator_metrics.json
 ├── eval/
 │   ├── test_cases_30.json           # 30 条分级排程约束基准测试集
 │   ├── run_benchmark.py             # 并发消融评测与出图脚本
-│   ├── run_benchmark_colab.ipynb    # Colab Pro 评测 Notebook
 │   └── benchmark_results.{json,png} # 实测指标与对比柱状图
 └── docs/screenshots/                # 120 帧拖拽动图与多视角界面截图
 ```

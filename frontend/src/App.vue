@@ -201,7 +201,6 @@ const sliderMarks = {
 
 const engineOptions = [
   { value: 'ours_api', label: 'DeepSeek + 反思闭环' },
-  { value: 'ours_lora', label: 'Colab Qwen2.5-7B LoRA' },
   { value: 'baseline_zero', label: 'Zero-shot 基线对比' },
 ]
 

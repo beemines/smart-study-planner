@@ -247,7 +247,7 @@ def _try_llm_schedule(
     work_end: str = "22:30",
 ) -> list[ScheduleBlock] | None:
     """
-    Calls real OpenAI-compatible LLM (DeepSeek / Qwen / Colab vLLM) if LLM_API_KEY is configured.
+    Calls real OpenAI-compatible LLM (DeepSeek / Qwen) if LLM_API_KEY is configured.
     Returns None when no API key is present so the local deterministic planner takes over seamlessly.
     """
     api_key = os.getenv("LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY")
