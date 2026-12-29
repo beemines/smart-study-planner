@@ -1,0 +1,82 @@
+{
+  "encoder": "BAAI/bge-small-zh-v1.5",
+  "device": "cuda",
+  "splits": {
+    "train": {
+      "samples": 452,
+      "courses": [
+        "大学物理",
+        "操作系统",
+        "数据库原理",
+        "数据结构",
+        "概率论与数理统计",
+        "深度学习",
+        "离散数学",
+        "线性代数",
+        "英语六级",
+        "计算机网络"
+      ]
+    },
+    "val": {
+      "samples": 108,
+      "courses": [
+        "计算机组成原理",
+        "软件工程",
+        "高等数学"
+      ]
+    },
+    "test": {
+      "samples": 108,
+      "courses": [
+        "信号与系统",
+        "机器学习",
+        "编译原理"
+      ]
+    }
+  },
+  "zero_leakage_verified": true,
+  "ablations": [
+    {
+      "name": "Linear Probe",
+      "best_epoch": 30,
+      "val": {
+        "loss": 0.8169,
+        "acc": 90.74,
+        "mae": 0.57
+      },
+      "test": {
+        "loss": 0.7206,
+        "acc": 87.96,
+        "mae": 0.489
+      }
+    },
+    {
+      "name": "MLP (No Dropout)",
+      "best_epoch": 23,
+      "val": {
+        "loss": 0.4833,
+        "acc": 86.11,
+        "mae": 0.502
+      },
+      "test": {
+        "loss": 0.4467,
+        "acc": 85.19,
+        "mae": 0.409
+      }
+    },
+    {
+      "name": "Multi-Task MLP (Ours)",
+      "best_epoch": 29,
+      "val": {
+        "loss": 0.4794,
+        "acc": 87.96,
+        "mae": 0.477
+      },
+      "test": {
+        "loss": 0.4288,
+        "acc": 87.04,
+        "mae": 0.396
+      }
+    }
+  ]
+}

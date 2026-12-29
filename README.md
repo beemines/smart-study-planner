@@ -110,11 +110,18 @@ flowchart LR
 
 ### 1. PyTorch 多任务估时模型（`TaskEstimatorNet`）
 
-使用 `ml_training/train_estimator.py` 在本地 RTX 4060 GPU 上以 `BAAI/bge-small-zh-v1.5` 提取 512 维句向量，联合优化分类损失与平滑回归损失（`L = CrossEntropy + SmoothL1`，AdamW，`lr = 2e-3`，25 Epochs）：
+为避免模板复写导致的数据泄漏，项目构建了覆盖 **16 门大学课程共 668 条**多样化中文学习任务数据集，并采用**严格跨学科、零文本重合**划分：训练集 10 门课（452 条）、验证集 3 门未见课（108 条：计算机组成原理 / 软件工程 / 高等数学）、独立测试集 3 门未见课（108 条：编译原理 / 机器学习 / 信号与系统）。
 
-- **验证集收敛**：`TrainLoss: 2.0749 → 0.0743` · `ValLoss: 1.5948 → 0.0704`
-- **双头指标**：难度分类准确率 **`100.0%`** · 工时回归平均绝对误差 **`ValMAE = 0.28h`**
-- **推理集成**：训练权重保存于 `ml_training/artifacts/task_estimator.pth`，后端与 RAG 模块共享同一内存编码器实例。
+使用 `ml_training/train_estimator.py` 在本地 RTX 4060 GPU 上以冻结的 `BAAI/bge-small-zh-v1.5` 提取 512 维句向量，联合优化 `L = CrossEntropy + SmoothL1`（AdamW，`lr = 2e-3`，30 Epochs），并在独立未见测试集上完成网络结构消融对比：
+
+| 模型变体 | 验证集准确率 ↑ | 验证集时长 MAE ↓ | 未见学科测试集准确率 ↑ | 未见学科测试集 MAE ↓ |
+| :--- | :---: | :---: | :---: | :---: |
+| **Linear Probe**（无隐藏层 / 无 ReLU） | `90.74%` | `0.570h` | `87.96%` | `0.489h` |
+| **Multi-Task MLP（无 Dropout）** | `86.11%` | `0.502h` | `85.19%` | `0.409h` |
+| **Multi-Task MLP（ReLU + Dropout 0.2，Ours）** | `87.96%` | **`0.477h`** | `87.04%` | **`0.396h`** |
+
+- **核心结论**：在完全未见过的 3 门新学科上，引入 `ReLU` 非线性隐藏层与 `Dropout(0.2)` 正则化后，工时预测平均误差降至 **`0.396h`**（较 Linear Probe 降低 **19.0%**），难度分类较无 Dropout 对照组提升 **+1.85%**；对易混淆样本（如“睡前 20 分钟速览编译原理第 3 章目录”）亦能准确识别为 `easy · 0.5h`。
+- **推理集成**：最优验证轮次权重保存于 `ml_training/artifacts/task_estimator.pth`，指标明细保存于 `ml_training/artifacts/estimator_metrics.json`，后端与 RAG 模块共享同一内存编码器实例。
 
 ![PyTorch 多任务模型训练曲线](ml_training/artifacts/training_curves.png)
 
@@ -242,9 +249,11 @@ smart-study-planner/
 │   │   └── style.css
 │   └── package.json
 ├── ml_training/
-│   ├── train_estimator.py           # 本地 RTX 4060 PyTorch 训练脚本
+│   ├── generate_dataset.py          # 跨学科零泄漏多样化学习任务数据构造脚本
+│   ├── train_estimator.py           # 本地 RTX 4060 PyTorch 训练与三组消融脚本
 │   ├── train_estimator_colab.ipynb  # Colab Pro 训练 Notebook
-│   └── artifacts/                   # task_estimator.pth & training_curves.png
+│   ├── data/                        # study_tasks_{train,val,test}.csv (668 条)
+│   └── artifacts/                   # task_estimator.pth / training_curves.png / estimator_metrics.json
 ├── eval/
 │   ├── test_cases_30.json           # 30 条分级排程约束基准测试集
 │   ├── run_benchmark.py             # 并发消融评测与出图脚本
