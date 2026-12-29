@@ -163,7 +163,7 @@ def plot_benchmark_chart(metrics: dict[str, dict], out_png: Path) -> None:
     cn_label_map = {
         "Baseline 1 (DeepSeek Zero-shot)": "基准方案 1\n(纯 DeepSeek 一次生成)",
         "Baseline 2 (DeepSeek + 1x Reflect)": "基准方案 2\n(DeepSeek + 1 轮反思)",
-        "Ours (Neuro-Symbolic Agent)": "本文方案\n(神经-符号反思 Agent)",
+        "Ours (Neuro-Symbolic Agent)": "本文方案\n(大模型 + 硬约束反思闭环)",
     }
     raw_keys = list(metrics.keys())
     labels = [cn_label_map.get(k.replace("\n", " "), k) for k in raw_keys]
