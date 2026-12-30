@@ -5,8 +5,8 @@ import dayGridPlugin from '@fullcalendar/daygrid'
 import timeGridPlugin from '@fullcalendar/timegrid'
 import interactionPlugin from '@fullcalendar/interaction'
 import zhCnLocale from '@fullcalendar/core/locales/zh-cn'
-import type { CalendarOptions, EventClickArg, EventDropArg, EventInput } from '@fullcalendar/core'
-import type { EventDragStartArg, EventResizeDoneArg } from '@fullcalendar/interaction'
+import type { CalendarOptions, DateSelectArg, EventClickArg, EventDropArg, EventInput } from '@fullcalendar/core'
+import type { DateClickArg, EventDragStartArg, EventResizeDoneArg } from '@fullcalendar/interaction'
 import type { ConflictItem, FixedSlot, ScheduleBlock } from '../types'
 
 const props = defineProps<{
@@ -22,6 +22,7 @@ const emit = defineEmits<{
   selectBlock: [blockId: string]
   selectFixed: [fixedId: string]
   dragBlock: [payload: { id: string; date: string; start_time: string; end_time: string; hours: number }]
+  selectSlot: [payload: { date: string; start_time: string; end_time: string }]
 }>()
 
 const wrapperRef = ref<HTMLDivElement | null>(null)
@@ -71,6 +72,35 @@ function fmtDate(d: Date): string {
 
 function fmtTime(d: Date): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+function emitSlotSelection(date: string, start_time: string, end_time: string) {
+  emit('selectSlot', { date, start_time, end_time })
+}
+
+function handleDateClick(info: DateClickArg) {
+  if (info.allDay) {
+    emitSlotSelection(fmtDate(info.date), '08:00', '10:00')
+    return
+  }
+  const sMin = Math.round(toMin(fmtTime(info.date)) / 15) * 15
+  const eMin = Math.min(SLOT_END_MIN, sMin + 60)
+  emitSlotSelection(fmtDate(info.date), minToHhmm(sMin), minToHhmm(eMin))
+}
+
+function handleSelect(info: DateSelectArg) {
+  if (info.allDay) {
+    emitSlotSelection(fmtDate(info.start), '08:00', '10:00')
+    info.view.calendar.unselect()
+    return
+  }
+  const sMin = Math.max(SLOT_START_MIN, Math.round(toMin(fmtTime(info.start)) / 15) * 15)
+  const eMin = Math.max(
+    sMin + 30,
+    Math.min(SLOT_END_MIN, Math.round(toMin(fmtTime(info.end)) / 15) * 15)
+  )
+  emitSlotSelection(fmtDate(info.start), minToHhmm(sMin), minToHhmm(eMin))
+  info.view.calendar.unselect()
 }
 
 function collectMagneticAnchors(excludeId: string): Array<{ min: number; reason: string }> {
@@ -311,6 +341,7 @@ const calendarOptions: CalendarOptions = {
   height: '100%',
   expandRows: true,
   editable: true,
+  selectable: true,
   eventStartEditable: true,
   eventDurationEditable: true,
   eventOverlap: true,
@@ -330,6 +361,12 @@ const calendarOptions: CalendarOptions = {
     } else {
       emit('selectBlock', id)
     }
+  },
+  dateClick(info: DateClickArg) {
+    handleDateClick(info)
+  },
+  select(info: DateSelectArg) {
+    handleSelect(info)
   },
   eventDragStart(info: EventDragStartArg) {
     startMagneticTracking(String(info.event.id))

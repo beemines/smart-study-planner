@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { message, Modal, theme } from 'ant-design-vue'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import {
   AimOutlined,
   CalendarOutlined,
+  CheckOutlined,
   DownloadOutlined,
   FileTextOutlined,
   LeftOutlined,
@@ -13,13 +14,19 @@ import {
   ReloadOutlined,
   RightOutlined,
   SwapOutlined,
+  UndoOutlined,
   UploadOutlined,
+  WarningOutlined,
 } from '@ant-design/icons-vue'
 import { Moon, Sun } from 'lucide-vue-next'
 import ScheduleCalendar from './components/ScheduleCalendar.vue'
 import WorkloadChart from './components/WorkloadChart.vue'
 import AgentTracePanel from './components/AgentTracePanel.vue'
 import TaskDetailModal from './components/TaskDetailModal.vue'
+import ConflictPanel from './components/ConflictPanel.vue'
+import ResizablePanel from './components/ResizablePanel.vue'
+import { useResizable } from './composables/useResizable'
+import { useCountUp } from './composables/useCountUp'
 import {
   fetchDocs,
   fetchPresets,
@@ -40,6 +47,7 @@ import type {
   SyllabusDoc,
   TraceEvent,
 } from './types'
+import { CONFLICT_META } from './conflict'
 
 function formatISO(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -103,6 +111,27 @@ const conflicts = ref<ConflictItem[]>([])
 const dailyHours = ref<Record<string, number>>({})
 const trace = ref<TraceEvent[]>([])
 const retryCount = ref<number>(0)
+const showConflicts = ref<boolean>(false)
+const pendingUndo = ref<{
+  blockId: string
+  prev: { date: string; start_time: string; end_time: string; hours: number }
+} | null>(null)
+
+const sidebarWidth = ref<number>(340)
+const sidebarResize = useResizable({
+  axis: 'x',
+  min: 280,
+  max: 520,
+  getSize: () => sidebarWidth.value,
+  setSize: (s) => (sidebarWidth.value = s),
+  onEnd: () => window.dispatchEvent(new Event('resize')),
+})
+
+const initLoading = ref<boolean>(true)
+const planDoneFlash = ref<boolean>(false)
+const conflictPulse = ref<boolean>(false)
+let planFlashTimer: number | undefined
+let conflictPulseTimer: number | undefined
 
 const selectedBlockId = ref<string | null>(null)
 const selectedBlock = computed(
@@ -177,19 +206,43 @@ function handleFixedStartChange(val: string) {
 }
 
 const WEEKDAY_LABELS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
-const fixedDateOptions = computed(() =>
-  WEEKDAY_LABELS.map((w, i) => {
+const fixedDateOptions = computed(() => {
+  const opts = WEEKDAY_LABELS.map((w, i) => {
     const dt = addDaysISO(weekStartDate.value, i)
     return { value: dt, label: `${w} ${dt.slice(5).replace('-', '/')}` }
   })
-)
+  const cur = newFixed.value.date
+  if (cur && !opts.some((o) => o.value === cur)) {
+    const [y, m, d] = cur.split('-').map(Number)
+    const wd = WEEKDAY_LABELS[(new Date(y, m - 1, d).getDay() + 6) % 7]
+    opts.unshift({ value: cur, label: `${wd} ${cur.slice(5).replace('-', '/')}` })
+  }
+  return opts
+})
 
-const totalHours = computed(() =>
-  blocks.value.reduce((acc, b) => acc + b.hours, 0).toFixed(1)
-)
 const doneCount = computed(() => blocks.value.filter((b) => b.is_done).length)
 const donePercent = computed(() =>
   blocks.value.length ? Math.round((doneCount.value / blocks.value.length) * 100) : 0
+)
+
+const conflictTypeLabels = computed(() =>
+  [...new Set(conflicts.value.map((c) => c.type))].map((t) => CONFLICT_META[t]?.label || t)
+)
+
+const totalHoursNum = computed(() => blocks.value.reduce((acc, b) => acc + b.hours, 0))
+const animatedTotalHours = useCountUp(() => totalHoursNum.value)
+const animatedDonePercent = useCountUp(() => donePercent.value)
+const animatedRetryRound = useCountUp(() => retryCount.value + 1)
+
+watch(
+  () => conflicts.value.length,
+  (nv, ov) => {
+    if (nv > ov) {
+      conflictPulse.value = true
+      window.clearTimeout(conflictPulseTimer)
+      conflictPulseTimer = window.setTimeout(() => (conflictPulse.value = false), 600)
+    }
+  }
 )
 
 const sliderMarks = {
@@ -340,6 +393,14 @@ async function addCustomFixedSlot() {
   message.success(`已添加固定日程「${title}」(${newFixed.value.date} ${start_time}-${end_time})`)
 }
 
+function handleSelectSlot(payload: { date: string; start_time: string; end_time: string }) {
+  newFixed.value.title = ''
+  newFixed.value.date = payload.date
+  newFixed.value.start_time = payload.start_time
+  newFixed.value.end_time = payload.end_time
+  fixedModalOpen.value = true
+}
+
 async function clearAllFixedSlots() {
   fixedModalOpen.value = false
   await persistFixedSlots([])
@@ -421,6 +482,7 @@ async function runAgent(mode: 'plan' | 'replan' = 'plan') {
           fixedSlots.value = data.fixed_slots
           blocks.value = data.blocks
           assignRandomColors(data.blocks, mode === 'plan')
+          pendingUndo.value = null
           conflicts.value = data.conflicts
           dailyHours.value = data.daily_hours
           retryCount.value = data.retry_count
@@ -429,6 +491,9 @@ async function runAgent(mode: 'plan' | 'replan' = 'plan') {
           } else {
             message.warning(`检出 ${data.conflicts.length} 处硬约束冲突`)
           }
+          planDoneFlash.value = true
+          window.clearTimeout(planFlashTimer)
+          planFlashTimer = window.setTimeout(() => (planDoneFlash.value = false), 1400)
         },
       }
     )
@@ -454,6 +519,7 @@ function loadLatestVersion(v: ScheduleVersion) {
   fixedSlots.value = v.fixed_slots || []
   blocks.value = v.blocks || []
   assignRandomColors(blocks.value, false)
+  pendingUndo.value = null
   conflicts.value = v.conflicts || []
   trace.value = v.trace || []
   retryCount.value = v.retry_count || 0
@@ -489,6 +555,13 @@ async function handleDragBlock(payload: {
 }) {
   const target = blocks.value.find((b) => b.id === payload.id)
   if (!target) return
+  const prev = {
+    date: target.date,
+    start_time: target.start_time,
+    end_time: target.end_time,
+    hours: target.hours,
+  }
+  pendingUndo.value = { blockId: payload.id, prev }
   target.date = payload.date
   target.start_time = payload.start_time
   target.end_time = payload.end_time
@@ -550,6 +623,33 @@ async function handleAdjustHours(payload: { block: ScheduleBlock; hours: number 
   }
 }
 
+async function undoLastDrag() {
+  const u = pendingUndo.value
+  if (!u) return
+  const target = blocks.value.find((b) => b.id === u.blockId)
+  if (!target) return
+  target.date = u.prev.date
+  target.start_time = u.prev.start_time
+  target.end_time = u.prev.end_time
+  target.hours = u.prev.hours
+  target.is_moved = false
+  pendingUndo.value = null
+  try {
+    const res = await patchBlockApi(u.blockId, {
+      date: u.prev.date,
+      start_time: u.prev.start_time,
+      end_time: u.prev.end_time,
+      hours: u.prev.hours,
+      max_daily_hours: safeMaxHours.value,
+    })
+    conflicts.value = res.conflicts
+    dailyHours.value = res.daily_hours
+    message.success('已撤销上次调整')
+  } catch {
+    await revalidateLocal()
+  }
+}
+
 function autoFixConflicts() {
   engine.value = 'ours_api'
   if (maxDailyHours.value < 4.0) maxDailyHours.value = 4.0
@@ -578,6 +678,8 @@ onMounted(async () => {
     }
   } catch {
     message.error('未连接到后端服务，请确认 8000 端口已启动')
+  } finally {
+    initLoading.value = false
   }
 })
 </script>
@@ -637,60 +739,84 @@ onMounted(async () => {
       <!-- Responsive Full-Viewport Workspace -->
       <div class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         <!-- Left Sidebar -->
-        <aside class="w-full lg:w-[330px] xl:w-[350px] shrink-0 lg:h-full lg:overflow-y-auto thin-scroll border-b lg:border-b-0 lg:border-r border-[var(--border-hairline)] p-3.5 space-y-3 bg-[var(--bg-canvas)]">
+        <aside
+          class="sidebar-resizable shrink-0 lg:h-full lg:overflow-y-auto thin-scroll border-b lg:border-b-0 border-[var(--border-hairline)] p-3.5 space-y-3 bg-[var(--bg-canvas)]"
+          :style="{ '--sidebar-w': `${sidebarWidth}px` }"
+        >
+          <template v-if="initLoading">
+            <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5">
+              <a-skeleton active :title="false" :paragraph="{ rows: 3 }" />
+            </div>
+            <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5">
+              <a-skeleton active :title="false" :paragraph="{ rows: 2 }" />
+            </div>
+            <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5">
+              <a-skeleton active :title="false" :paragraph="{ rows: 3 }" />
+            </div>
+          </template>
+          <template v-else>
           <!-- Panel 1: Planning Prompt -->
-          <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
-            <div class="flex items-center justify-between">
-              <span class="text-[13px] font-semibold text-[var(--text-primary)]">学习目标与排程</span>
-              <span class="text-[11px] text-[var(--text-muted)]">支持任意科目与日期</span>
+          <ResizablePanel :min="200" :max="560">
+            <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 flex flex-col space-y-2.5 h-full">
+              <div class="flex items-center justify-between shrink-0">
+                <span class="text-[13px] font-semibold text-[var(--text-primary)]">学习目标与排程</span>
+                <span class="text-[11px] text-[var(--text-muted)]">支持任意科目与日期</span>
+              </div>
+
+              <div v-if="presets.length" class="flex flex-wrap gap-1.5 shrink-0">
+                <a-button
+                  v-for="p in presets"
+                  :key="p.id"
+                  size="small"
+                  @click="applyPreset(p)"
+                >
+                  <template #icon>
+                    <AimOutlined v-if="p.mode === 'plan'" />
+                    <SwapOutlined v-else />
+                  </template>
+                  {{ p.label }}
+                </a-button>
+              </div>
+
+              <div class="flex-1 min-h-0">
+                <a-textarea
+                  v-model:value="promptText"
+                  :rows="3"
+                  placeholder="输入任意科目、考试/作业截止日、突发会议（如：周三考高数、周五交数据库实验、周二下午有体育课）..."
+                  class="!h-full !text-[12.5px]"
+                  :style="{ resize: 'none' }"
+                />
+              </div>
+
+              <div class="flex items-center justify-end gap-2 shrink-0">
+                <a-button
+                  size="small"
+                  :disabled="running || blocks.length === 0"
+                  @click="runAgent('replan')"
+                >
+                  <template #icon><ReloadOutlined /></template>
+                  局部重排
+                </a-button>
+                <a-button
+                  size="small"
+                  type="primary"
+                  :loading="running"
+                  :class="{ 'btn-success-flash': planDoneFlash }"
+                  @click="runAgent('plan')"
+                >
+                  <template #icon>
+                    <CheckOutlined v-if="planDoneFlash" />
+                    <PlayCircleOutlined v-else />
+                  </template>
+                  {{ running ? '规划中' : '生成计划' }}
+                </a-button>
+              </div>
             </div>
+          </ResizablePanel>
 
-            <div v-if="presets.length" class="flex flex-wrap gap-1.5">
-              <a-button
-                v-for="p in presets"
-                :key="p.id"
-                size="small"
-                @click="applyPreset(p)"
-              >
-                <template #icon>
-                  <AimOutlined v-if="p.mode === 'plan'" />
-                  <SwapOutlined v-else />
-                </template>
-                {{ p.label }}
-              </a-button>
-            </div>
-
-            <a-textarea
-              v-model:value="promptText"
-              :rows="3"
-              placeholder="输入任意科目、考试/作业截止日、突发会议（如：周三考高数、周五交数据库实验、周二下午有体育课）..."
-              class="!text-[12.5px]"
-            />
-
-            <div class="flex items-center justify-end gap-2 pt-0.5">
-              <a-button
-                size="small"
-                :disabled="running || blocks.length === 0"
-                @click="runAgent('replan')"
-              >
-                <template #icon><ReloadOutlined /></template>
-                局部重排
-              </a-button>
-              <a-button
-                size="small"
-                type="primary"
-                :loading="running"
-                @click="runAgent('plan')"
-              >
-                <template #icon><PlayCircleOutlined /></template>
-                {{ running ? '规划中' : '生成计划' }}
-              </a-button>
-            </div>
-          </div>
-
-          <!-- Panel 2: Constraints & RAG Docs -->
-          <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 space-y-3">
-            <div>
+          <!-- Panel 2: Daily Hours Limit -->
+          <ResizablePanel :min="140" :max="320">
+            <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 h-full">
               <div class="flex items-center justify-between gap-2 mb-1">
                 <span class="text-[13px] font-semibold text-[var(--text-primary)]">每日学习时长上限</span>
                 <div class="inline-flex items-center gap-1 shrink-0">
@@ -719,9 +845,12 @@ onMounted(async () => {
                 @change="(v: any) => handleMaxHoursChange(v)"
               />
             </div>
+          </ResizablePanel>
 
-            <div class="border-t border-[var(--border-hairline)] pt-3">
-              <div class="flex items-center justify-between mb-2">
+          <!-- Panel 3: Syllabus Docs -->
+          <ResizablePanel :min="160" :max="480">
+            <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 flex flex-col h-full min-h-0">
+              <div class="flex items-center justify-between mb-2 shrink-0">
                 <span class="text-[13px] font-semibold text-[var(--text-primary)]">考纲知识库</span>
                 <a-upload
                   accept=".pdf,.md,.txt"
@@ -735,7 +864,7 @@ onMounted(async () => {
                 </a-upload>
               </div>
 
-              <div class="space-y-1.5">
+              <div class="space-y-1.5 flex-1 min-h-0 overflow-y-auto thin-scroll">
                 <div
                   v-for="doc in docs"
                   :key="doc.id"
@@ -759,11 +888,21 @@ onMounted(async () => {
                 </div>
               </div>
             </div>
-          </div>
+          </ResizablePanel>
 
-          <!-- Panel 3: Agent Trace -->
-          <AgentTracePanel :trace="trace" :running="running" :conflict-count="conflicts.length" />
+          <!-- Panel 4: Agent Trace -->
+          <ResizablePanel :min="160" :max="480">
+            <AgentTracePanel :trace="trace" :running="running" :conflict-count="conflicts.length" />
+          </ResizablePanel>
+          </template>
         </aside>
+
+        <!-- Sidebar width drag handle (desktop only) -->
+        <div
+          class="hidden lg:flex shrink-0 w-[7px] cursor-col-resize items-stretch justify-center border-l border-[var(--border-hairline)] hover:bg-[var(--brand-primary)]/15 transition-colors touch-none select-none"
+          title="拖动调整侧栏宽度"
+          @pointerdown="sidebarResize.start"
+        ></div>
 
         <!-- Right Main Canvas -->
         <main class="flex-1 min-w-0 min-h-0 flex flex-col p-3.5 gap-3 overflow-hidden">
@@ -790,14 +929,14 @@ onMounted(async () => {
             <div class="sm:border-r sm:border-[var(--border-hairline)] sm:pr-3">
               <div class="text-[11px] text-[var(--text-muted)]">本周总工时</div>
               <div class="text-[15px] font-semibold text-[var(--text-primary)] tabular-nums">
-                {{ totalHours }} <span class="text-xs font-normal text-[var(--text-muted)]">h</span>
+                {{ animatedTotalHours.toFixed(1) }} <span class="text-xs font-normal text-[var(--text-muted)]">h</span>
               </div>
             </div>
 
             <div class="sm:border-r sm:border-[var(--border-hairline)] sm:pr-3">
               <div class="text-[11px] text-[var(--text-muted)]">反思收敛轮次</div>
               <div class="text-[14px] font-semibold text-[var(--text-primary)] tabular-nums">
-                第 {{ retryCount + 1 }} 轮
+                第 {{ Math.round(animatedRetryRound) }} 轮
               </div>
             </div>
 
@@ -805,7 +944,7 @@ onMounted(async () => {
               <div class="flex items-center justify-between text-[11px] text-[var(--text-muted)] mb-1">
                 <span>完成进度</span>
                 <span class="font-medium text-[var(--text-primary)] tabular-nums">
-                  {{ doneCount }}/{{ blocks.length }} ({{ donePercent }}%)
+                  {{ doneCount }}/{{ blocks.length }} ({{ Math.round(animatedDonePercent) }}%)
                 </span>
               </div>
               <a-progress
@@ -819,24 +958,40 @@ onMounted(async () => {
             </div>
           </div>
 
-          <!-- Conditional Conflict Alert -->
-          <a-alert
+          <!-- Conditional Conflict Banner + Grouped Detail Panel -->
+          <div
             v-if="conflicts.length > 0"
-            type="error"
-            show-icon
-            class="shrink-0 !rounded-lg !py-2"
+            class="shrink-0 rounded-lg border border-[#ef4444]/40 bg-[#ef4444]/[0.06] px-3 py-2 space-y-2"
+            :class="{ 'conflict-shake': conflictPulse }"
           >
-            <template #message>
-              <div class="flex items-center justify-between gap-3 flex-nowrap text-xs min-w-0">
-                <span class="font-semibold truncate" :title="conflicts[0]?.detail">
-                  检出 {{ conflicts.length }} 处排程冲突：{{ conflicts[0]?.detail }}
-                </span>
-                <a-button type="primary" danger size="small" class="shrink-0" @click="autoFixConflicts">
+            <div class="flex items-center justify-between gap-3 flex-nowrap min-w-0">
+              <div class="flex items-center gap-2 min-w-0">
+                <WarningOutlined class="text-[#ef4444] shrink-0 text-[15px]" />
+                <div class="min-w-0">
+                  <div class="text-[12.5px] font-semibold text-[var(--text-primary)] leading-tight">
+                    检出 {{ conflicts.length }} 处硬约束冲突
+                  </div>
+                  <div class="text-[11px] text-[var(--text-muted)] truncate">
+                    {{ conflictTypeLabels.join(' · ') }}
+                  </div>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <a-button size="small" @click="showConflicts = !showConflicts">
+                  {{ showConflicts ? '收起' : '查看详情' }}
+                </a-button>
+                <a-button type="primary" danger size="small" @click="autoFixConflicts">
                   自动反思修复
                 </a-button>
               </div>
-            </template>
-          </a-alert>
+            </div>
+
+            <ConflictPanel
+              v-if="showConflicts"
+              :conflicts="conflicts"
+              @locate="(id: string) => (selectedBlockId = id)"
+            />
+          </div>
 
           <!-- Main Adaptive Card -->
           <div class="flex-1 min-h-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 flex flex-col gap-2.5 overflow-hidden">
@@ -878,22 +1033,26 @@ onMounted(async () => {
 
               <div class="flex flex-wrap items-center gap-2.5 text-[11.5px] text-[var(--text-secondary)]">
                 <template v-if="activeStageTab !== 'workload'">
-                  <span class="inline-flex items-center gap-1">
-                    <span class="w-2 h-2 rounded-full bg-[#1677ff]"></span>学习任务(随机色)
+                  <a-button type="primary" size="small" @click="fixedModalOpen = true">
+                    <template #icon><PlusOutlined /></template>
+                    添加固定日程
+                  </a-button>
+                  <span class="mx-0.5 h-3 w-px bg-[var(--border-hairline)]"></span>
+                  <span class="inline-flex items-center gap-1" title="学习任务（随机配色）">
+                    <span class="w-2 h-2 rounded-full bg-[#1677ff]"></span>学习任务
                   </span>
-                  <span class="inline-flex items-center gap-1">
+                  <span class="inline-flex items-center gap-1" title="已完成并锁定">
                     <span class="w-2 h-2 rounded-full bg-[#10b981]"></span>已完成
                   </span>
-                  <span class="inline-flex items-center gap-1">
+                  <span class="inline-flex items-center gap-1" title="存在硬约束冲突">
                     <span class="w-2 h-2 rounded-full bg-[#ef4444]"></span>冲突
                   </span>
-                  <span class="inline-flex items-center gap-1" title="点击日历上任意灰色块可删除">
+                  <span
+                    class="inline-flex items-center gap-1"
+                    title="灰色块=固定课表：点击可删除；点击日历空白处可快速添加"
+                  >
                     <span class="w-2 h-2 rounded-full bg-[#94a3b8]"></span>固定
                   </span>
-                  <a-button size="small" @click="fixedModalOpen = true">
-                    <template #icon><PlusOutlined /></template>
-                    固定日程
-                  </a-button>
                 </template>
                 <span v-else class="text-[11.5px] text-[var(--text-secondary)]">
                   虚线为每日上限 {{ safeMaxHours.toFixed(1) }}h/天
@@ -902,7 +1061,7 @@ onMounted(async () => {
             </div>
 
             <!-- Adaptive Calendar or Workload Chart -->
-            <div class="flex-1 min-h-[420px] lg:min-h-0 overflow-hidden">
+            <div class="relative flex-1 min-h-[420px] lg:min-h-0 overflow-hidden">
               <ScheduleCalendar
                 v-if="activeStageTab !== 'workload'"
                 :blocks="blocks"
@@ -914,6 +1073,7 @@ onMounted(async () => {
                 @select-block="(id) => (selectedBlockId = id)"
                 @select-fixed="handleSelectFixed"
                 @drag-block="handleDragBlock"
+                @select-slot="handleSelectSlot"
               />
               <WorkloadChart
                 v-else
@@ -922,6 +1082,32 @@ onMounted(async () => {
                 :is-dark="isDark"
                 :week-start-date="weekStartDate"
               />
+
+              <!-- First-use Empty State Hint -->
+              <div
+                v-if="activeStageTab !== 'workload' && blocks.length === 0 && !running"
+                class="pointer-events-none absolute inset-0 flex items-center justify-center"
+              >
+                <div class="text-center space-y-1.5 px-6 fade-in">
+                  <div class="text-[13px] font-medium text-[var(--text-secondary)]">
+                    还没有排程计划
+                  </div>
+                  <div class="text-[12px] text-[var(--text-muted)]">
+                    在左侧输入学习目标或点击预设场景，再点「生成计划」
+                  </div>
+                </div>
+              </div>
+
+              <!-- Undo Last Drag / Resize -->
+              <a-button
+                v-if="pendingUndo"
+                size="small"
+                class="!absolute !bottom-4 !right-4 z-20 shadow-md"
+                @click="undoLastDrag"
+              >
+                <template #icon><UndoOutlined /></template>
+                撤销上次调整
+              </a-button>
             </div>
           </div>
         </main>
@@ -938,7 +1124,7 @@ onMounted(async () => {
       <!-- Manage Fixed Class / Meeting Modal -->
       <a-modal
         v-model:open="fixedModalOpen"
-        title="管理固定课表 / 不可移动日程"
+        title="添加固定日程（课表 / 会议）"
         ok-text="添加并校验"
         cancel-text="取消"
         :width="400"
@@ -949,6 +1135,7 @@ onMounted(async () => {
             <div class="text-xs text-[var(--text-secondary)] mb-1">日程名称</div>
             <a-input
               v-model:value="newFixed.title"
+              autofocus
               placeholder="例如：概率论课、体育课、实验室例会"
             />
           </div>

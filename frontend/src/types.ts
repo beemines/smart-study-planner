@@ -31,8 +31,17 @@ export interface ScheduleBlock {
   is_moved: boolean
 }
 
+export type ConflictType =
+  | 'overlap'
+  | 'fixed_clash'
+  | 'daily_overload'
+  | 'after_ddl'
+  | 'dep_order'
+  | 'out_of_hours'
+  | 'short_break'
+
 export interface ConflictItem {
-  type: 'overlap' | 'fixed_clash' | 'daily_overload' | 'after_ddl' | 'dep_order'
+  type: ConflictType
   block_ids: string[]
   detail: string
 }
