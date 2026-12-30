@@ -16,15 +16,15 @@ const dotColor: Record<TraceEvent['status'], string> = {
 </script>
 
 <template>
-  <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5">
-    <div class="flex items-center justify-between mb-2.5">
+  <div class="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3.5 h-full flex flex-col min-h-0">
+    <div class="flex items-center justify-between mb-2.5 shrink-0">
       <span class="text-[13px] font-semibold text-[var(--text-primary)]">Agent 执行轨迹</span>
       <a-badge v-if="running" status="processing" text="运行中" class="!text-xs" />
       <a-badge
         v-else-if="trace.length > 0 && conflictCount === 0"
         status="success"
         text="校验通过"
-        class="!text-xs"
+        class="!text-xs trace-success-pop"
       />
       <a-badge
         v-else-if="conflictCount > 0"
@@ -37,12 +37,12 @@ const dotColor: Record<TraceEvent['status'], string> = {
 
     <div
       v-if="trace.length === 0"
-      class="text-xs text-[var(--text-muted)] text-center py-5 rounded-md border border-dashed border-[var(--border-hairline)]"
+      class="text-xs text-[var(--text-muted)] text-center py-5 rounded-md border border-dashed border-[var(--border-hairline)] fade-in"
     >
       点击「生成计划」查看 LangGraph 节点流转
     </div>
 
-    <div v-else class="max-h-[220px] overflow-y-auto thin-scroll pr-1 pt-1">
+    <div v-else class="flex-1 min-h-0 overflow-y-auto thin-scroll pr-1 pt-1">
       <a-timeline class="!mb-0">
         <a-timeline-item
           v-for="(item, idx) in trace"
