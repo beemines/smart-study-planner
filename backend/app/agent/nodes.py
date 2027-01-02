@@ -130,9 +130,9 @@ def _try_llm_parse_and_decompose(
         ]
 
         # Mathematically align subtask count to total available budget (days * max_daily_hours)
-        # so the LLM doesn't over-generate 20h+ of tasks for a 17.5h weekly budget!
+        # using realistic ~2.3h average task duration from the updated PyTorch estimator
         weekly_budget = len(dates) * max_daily_hours
-        hi_n = max(4, min(14, int(weekly_budget // 2.1)))
+        hi_n = max(4, min(14, int(weekly_budget // 2.35)))
         lo_n = max(3, hi_n - 2)
         if max_daily_hours >= 6.5:
             target_count_hint = f"{lo_n}~{hi_n} 个深度复习子任务（覆盖基础梳理、各章专项手算/推导、多套真题演练与错题二刷）"
@@ -153,10 +153,11 @@ def _try_llm_parse_and_decompose(
             "}\n"
             "规则：\n"
             f"1. **严格只拆解 user_query 中明确提到的科目**（严禁把 matched_syllabus_snippets 里用户未提及的其他无关科目塞进 subtasks！仅当考纲片段与用户所提科目一致时才参考其考点）。结合每日学习预算（{max_daily_hours:.1f}h/天），拆解 {target_count_hint}（遵守合理先修 depends_on，ddl 必须落在 dates 内）。\n"
-            "2. 若 user_query 明确说明了每日学习时长上限（如“每天最多只学 2 小时”或“Max 4.5 hours per day”），将数值填入 max_daily_hours（1.0~12.0），否则填 null。\n"
-            "3. 日常作息边界（如“11点起床、中午健身、下午才学习”→ work_start 设为 \"14:00”；“晚上8点后打游戏/9点后睡觉”→ work_end 设为 \"20:00\"/\"21:00”）必须通过 work_start / work_end 表达，**绝对不要**把起床、吃饭、午休、日常健身、睡觉生成为重复的 new_fixed_slots 塞满日历！\n"
-            "4. 只有具体日期的外部安排（如“周三晚 19:00-21:00 班会”“周三上午 10:00-12:00 篮球赛”“周四下午 14:00-16:00 项目答辩”）才写入 new_fixed_slots；没有则返回 []。\n"
-            "5. 当 mode=='replan' 时，保留 existing_done_tasks（原样保留 id）和受影响的已有任务，仅针对新增需求增补或微调。"
+            "2. **每条子任务的 ddl 必须统一填写该科目的真实考试/提交截止日期**（例如“下周三考深度学习、周五考操作系统”，则全部深度学习子任务 ddl 填周三，全部操作系统子任务 ddl 填周五），**严禁为了分天而给普通复习子任务人为设置虚假的提前中间 ddl**！\n"
+            "3. 若 user_query 明确说明了每日学习时长上限（如“每天最多只学 2 小时”或“Max 4.5 hours per day”），将数值填入 max_daily_hours（1.0~12.0），否则填 null。\n"
+            "4. 日常作息边界（如“11点起床、中午健身、下午才学习”→ work_start 设为 \"14:00”；“晚上8点后打游戏/9点后睡觉”→ work_end 设为 \"20:00\"/\"21:00”）必须通过 work_start / work_end 表达，**绝对不要**把起床、吃饭、午休、日常健身、睡觉生成为重复的 new_fixed_slots 塞满日历！\n"
+            "5. 只有具体日期的外部安排（如“周三晚 19:00-21:00 班会”“周三上午 10:00-12:00 篮球赛”“周四下午 14:00-16:00 项目答辩”）才写入 new_fixed_slots；没有则返回 []。\n"
+            "6. 当 mode=='replan' 时，保留 existing_done_tasks（原样保留 id）和受影响的已有任务，仅针对新增需求增补或微调。"
         )
         payload = {
             "mode": mode,
@@ -198,6 +199,17 @@ def _try_llm_parse_and_decompose(
         all_ids = {t.id for t in parsed_tasks}
         for t in parsed_tasks:
             t.depends_on = [d for d in t.depends_on if d in all_ids]
+
+        # Guardrail against LLM inventing fake earlier per-task intermediate DDLs:
+        # Regular review subtasks of the same course share the course's real exam/submission DDL.
+        course_max_ddl: dict[str, str] = {}
+        for t in parsed_tasks:
+            if t.course not in course_max_ddl or t.ddl > course_max_ddl[t.course]:
+                course_max_ddl[t.course] = t.ddl
+        for t in parsed_tasks:
+            is_distinct_milestone = any(kw in t.title for kw in ("实验报告", "中期报告", "作业提交", "答辩", "汇报", "测验"))
+            if not is_distinct_milestone and t.ddl < course_max_ddl[t.course]:
+                t.ddl = course_max_ddl[t.course]
 
         new_fixed: list[FixedSlot] = []
         for idx, fx in enumerate(raw.get("new_fixed_slots", []), start=1):
@@ -430,6 +442,25 @@ def _pack_schedule_locally(
     for b in blocks:
         day_hours[b.date] = round(day_hours.get(b.date, 0.0) + b.hours, 2)
 
+    # Precompute transitive downstream workload (critical-path lookahead) so upstream prerequisite tasks
+    # are placed early enough to leave sufficient daily capacity for all their dependent children!
+    desc_set_cache: dict[str, set[str]] = {}
+
+    def _get_descendants(tid: str) -> set[str]:
+        if tid in desc_set_cache:
+            return desc_set_cache[tid]
+        out: set[str] = set()
+        for ch_id in children.get(tid, []):
+            out.add(ch_id)
+            out.update(_get_descendants(ch_id))
+        desc_set_cache[tid] = out
+        return out
+
+    desc_hours: dict[str, float] = {
+        t.id: round(sum(rem_map[cid].est_hours for cid in _get_descendants(t.id) if cid in rem_map), 2)
+        for t in remaining
+    }
+
     placed_by_task: dict[str, ScheduleBlock] = {b.task_id: b for b in blocks}
 
     for t in remaining:
@@ -444,14 +475,25 @@ def _pack_schedule_locally(
 
         placed = False
         valid_dates = [d for d in dates if d <= t.ddl] or dates
-        # Load-balanced ordering with dependency-chain lookahead:
-        # Tasks that have downstream dependents avoid being pushed to their latest DDL day so children have room!
+        # Load-balanced ordering with critical-path descendant-capacity lookahead:
+        # Upstream tasks avoid days that would leave insufficient spare budget for downstream children!
         has_children = bool(children.get(t.id))
+        need_after = desc_hours.get(t.id, 0.0)
         eligible_dates = [d for d in valid_dates if d >= min_key[0]] or valid_dates
-        balanced_dates = sorted(
-            eligible_dates,
-            key=lambda d: (day_hours.get(d, 0.0) + (2.0 if has_children and d == t.ddl else 0.0), d),
-        )
+
+        def _day_sort_key(d: str) -> tuple[int, float, str]:
+            if need_after > 0:
+                rem_after = (
+                    sum(max(0.0, max_daily_hours - day_hours.get(x, 0.0)) for x in valid_dates if x >= d)
+                    - t.est_hours
+                )
+                # Leave a 0.5h bin-packing margin so downstream 2.5h/3.5h blocks don't get trapped on the last day
+                starves = 1 if rem_after < (need_after + 0.5) - 1e-6 else 0
+            else:
+                starves = 0
+            return (starves, day_hours.get(d, 0.0) + (2.0 if has_children and d == t.ddl else 0.0), d)
+
+        balanced_dates = sorted(eligible_dates, key=_day_sort_key)
         for dt in balanced_dates:
             if day_hours.get(dt, 0.0) + t.est_hours > max_daily_hours + 1e-6:
                 continue
@@ -505,12 +547,15 @@ def _pack_schedule_locally(
                 break
 
         if not placed and t.est_hours >= 1.5:
-            # Smart Bin-Packing Split: if a >=1.5h block cannot fit whole under tight non-divisible cap (e.g. 3.5h/day),
-            # split cleanly into two valid parts (e.g. 1.0h+1.0h or 1.0h+0.5h) across spare days!
-            for part1_h in (1.0, 0.5):
+            # Smart Bin-Packing Split: try balanced splits first (e.g. 3.5h -> 2.0h+1.5h, 3.0h -> 1.5h+1.5h)
+            # so large blocks fit cleanly into spare daily budgets without causing overload!
+            half_h = round(t.est_hours / 2.0 * 2) / 2.0
+            split_candidates: list[float] = []
+            for cand_h in (half_h, 2.0, 1.5, 1.0, 0.5):
+                if 0.5 <= cand_h < t.est_hours and round(t.est_hours - cand_h, 2) >= 0.5 and cand_h not in split_candidates:
+                    split_candidates.append(cand_h)
+            for part1_h in split_candidates:
                 part2_h = round(t.est_hours - part1_h, 2)
-                if part2_h < 0.5:
-                    continue
                 p1_blk = None
                 p2_blk = None
                 for dt in balanced_dates:
@@ -572,7 +617,7 @@ def _pack_schedule_locally(
         if not placed:
             # Relax only daily_hours cap if total required hours exceed capacity,
             # while STILL strictly avoiding time overlaps, fixed classes, and prerequisite inversions!
-            fallback_dates = sorted(valid_dates, key=lambda d: day_hours.get(d, 0.0))
+            fallback_dates = sorted(valid_dates, key=lambda d: (day_hours.get(d, 0.0), d))
             for dt in fallback_dates:
                 for st_m in candidate_starts:
                     en_m = st_m + dur
@@ -617,29 +662,101 @@ def _pack_schedule_locally(
                 if placed:
                     break
 
+        if not placed and t.est_hours >= 1.5:
+            # Overload-relaxed split across valid_dates (strictly zero overlap & zero fixed clash!)
+            fallback_dates = sorted(valid_dates, key=lambda d: (day_hours.get(d, 0.0), d))
+            half_h = round(t.est_hours / 2.0 * 2) / 2.0
+            for part1_h in (half_h, 1.5, 1.0, 0.5):
+                part2_h = round(t.est_hours - part1_h, 2)
+                if part1_h < 0.5 or part2_h < 0.5:
+                    continue
+                p1_blk = None
+                p2_blk = None
+                for dt in fallback_dates:
+                    for st_m in candidate_starts:
+                        en_m = st_m + int(part1_h * 60)
+                        if st_m < w_start or en_m > w_end or (dt, st_m) < min_key:
+                            continue
+                        if any(fx.date == dt and intervals_overlap(st_m, en_m, to_minutes(fx.start_time), to_minutes(fx.end_time)) for fx in fixed_slots):
+                            continue
+                        if any(b.date == dt and intervals_overlap(st_m - 15, en_m + 15, to_minutes(b.start_time), to_minutes(b.end_time)) for b in blocks):
+                            continue
+                        p1_blk = ScheduleBlock(
+                            id=f"blk_{t.id}_a", task_id=f"{t.id}_a", course=t.course, title=f"{t.title}（上）",
+                            date=dt, start_time=minutes_to_hhmm(st_m), end_time=minutes_to_hhmm(en_m),
+                            hours=part1_h, difficulty=t.difficulty, confidence=t.confidence, ddl=t.ddl,
+                            depends_on=t.depends_on, rag_excerpt=t.rag_excerpt, rag_source=t.rag_source,
+                            rag_similarity=t.rag_similarity, is_moved=(len(locked_blocks) > 0),
+                        )
+                        break
+                    if p1_blk:
+                        break
+                if p1_blk:
+                    p1_end_key = (p1_blk.date, to_minutes(p1_blk.end_time) + 15)
+                    for dt in sorted([d for d in valid_dates if d >= p1_blk.date], key=lambda d: (day_hours.get(d, 0.0), d)):
+                        for st_m in candidate_starts:
+                            en_m = st_m + int(part2_h * 60)
+                            if st_m < w_start or en_m > w_end or (dt, st_m) < p1_end_key:
+                                continue
+                            if any(fx.date == dt and intervals_overlap(st_m, en_m, to_minutes(fx.start_time), to_minutes(fx.end_time)) for fx in fixed_slots):
+                                continue
+                            if any(b.date == dt and intervals_overlap(st_m - 15, en_m + 15, to_minutes(b.start_time), to_minutes(b.end_time)) for b in blocks + [p1_blk]):
+                                continue
+                            p2_blk = ScheduleBlock(
+                                id=f"blk_{t.id}", task_id=t.id, course=t.course, title=f"{t.title}（下）",
+                                date=dt, start_time=minutes_to_hhmm(st_m), end_time=minutes_to_hhmm(en_m),
+                                hours=part2_h, difficulty=t.difficulty, confidence=t.confidence, ddl=t.ddl,
+                                depends_on=[p1_blk.task_id], rag_excerpt=t.rag_excerpt, rag_source=t.rag_source,
+                                rag_similarity=t.rag_similarity, is_moved=(len(locked_blocks) > 0),
+                            )
+                            break
+                        if p2_blk:
+                            break
+                if p1_blk and p2_blk:
+                    blocks.extend([p1_blk, p2_blk])
+                    placed_by_task[p1_blk.task_id] = p1_blk
+                    placed_by_task[t.id] = p2_blk
+                    day_hours[p1_blk.date] = round(day_hours.get(p1_blk.date, 0.0) + part1_h, 2)
+                    day_hours[p2_blk.date] = round(day_hours.get(p2_blk.date, 0.0) + part2_h, 2)
+                    placed = True
+                    break
+
         if not placed:
-            dt = valid_dates[-1]
-            blk = ScheduleBlock(
-                id=f"blk_{t.id}",
-                task_id=t.id,
-                course=t.course,
-                title=t.title,
-                date=dt,
-                start_time="19:00",
-                end_time=minutes_to_hhmm(to_minutes("19:00") + dur),
-                hours=t.est_hours,
-                difficulty=t.difficulty,
-                confidence=t.confidence,
-                ddl=t.ddl,
-                depends_on=t.depends_on,
-                rag_excerpt=t.rag_excerpt,
-                rag_source=t.rag_source,
-                rag_similarity=t.rag_similarity,
-                is_moved=(len(locked_blocks) > 0),
-            )
-            blocks.append(blk)
-            placed_by_task[t.id] = blk
-            day_hours[dt] = round(day_hours.get(dt, 0.0) + t.est_hours, 2)
+            # Final collision-free search across ALL available dates (relaxing only min_key/break, NEVER colliding with fixed slots or blocks!)
+            for dt in sorted(dates, key=lambda d: (day_hours.get(d, 0.0), d)):
+                for st_m in range(w_start, max(w_start + 15, w_end - dur + 1), 15):
+                    en_m = st_m + dur
+                    if en_m > w_end:
+                        continue
+                    if any(fx.date == dt and intervals_overlap(st_m, en_m, to_minutes(fx.start_time), to_minutes(fx.end_time)) for fx in fixed_slots):
+                        continue
+                    if any(b.date == dt and intervals_overlap(st_m, en_m, to_minutes(b.start_time), to_minutes(b.end_time)) for b in blocks):
+                        continue
+                    blk = ScheduleBlock(
+                        id=f"blk_{t.id}",
+                        task_id=t.id,
+                        course=t.course,
+                        title=t.title,
+                        date=dt,
+                        start_time=minutes_to_hhmm(st_m),
+                        end_time=minutes_to_hhmm(en_m),
+                        hours=t.est_hours,
+                        difficulty=t.difficulty,
+                        confidence=t.confidence,
+                        ddl=t.ddl,
+                        depends_on=t.depends_on,
+                        rag_excerpt=t.rag_excerpt,
+                        rag_source=t.rag_source,
+                        rag_similarity=t.rag_similarity,
+                        is_moved=(len(locked_blocks) > 0),
+                    )
+                    blocks.append(blk)
+                    placed_by_task[t.id] = blk
+                    day_hours[dt] = round(day_hours.get(dt, 0.0) + t.est_hours, 2)
+                    placed = True
+                    break
+                if placed:
+                    break
 
     return blocks
 

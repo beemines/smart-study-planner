@@ -171,20 +171,29 @@ class SyllabusVectorStore:
             # Determine whether this chunk's course/filename explicitly matches the query or target course
             c_lower = (chunk.course or "").lower()
             fn_lower = (chunk.filename or "").lower()
+            generic_courses = {"", "通用", "上传考纲", "自定义", "其他", "综合复习"}
             course_match = bool(
                 (course and c_lower and (course.lower() in c_lower or c_lower in course.lower()))
                 or (c_lower and len(c_lower) >= 2 and c_lower in q_lower)
                 or (fn_lower and len(fn_lower) >= 4 and fn_lower.split(".")[0] in q_lower)
             )
             if course_match:
-                if self._use_bge and raw_sc < 0.45:
+                if self._use_bge and raw_sc < 0.58:
                     continue
                 if not self._use_bge and raw_sc < 0.10:
                     continue
                 adj_sc = raw_sc + 0.08
             else:
-                # Strict high-similarity bar for cross-course chunks to prevent RAG subject-leakage!
-                if self._use_bge and raw_sc < 0.70:
+                # Hard subject isolation: when both the query's target course and the chunk's own course
+                # are explicitly known and different (e.g., 深度学习 vs 操作系统), strictly reject!
+                if (
+                    course
+                    and course.strip().lower() not in generic_courses
+                    and c_lower not in generic_courses
+                ):
+                    continue
+                # Strict high-similarity bar for untagged/generic cross-course chunks (blocks 0.71/0.72 leakage)
+                if self._use_bge and raw_sc < 0.76:
                     continue
                 if not self._use_bge and raw_sc < 0.35:
                     continue

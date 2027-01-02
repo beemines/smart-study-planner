@@ -117,3 +117,55 @@ def test_fixed_slots_do_not_consume_daily_study_limit():
     conflicts, daily_hours = validate_schedule(blocks, fixed, max_daily_hours=4.0, min_break_minutes=15)
     assert conflicts == []
     assert daily_hours["2026-12-28"] == 4.0
+
+
+def test_local_solver_zero_clash_under_dense_fixed_and_3_5h_tasks():
+    from app.agent.nodes import _pack_schedule_locally
+    from app.schemas import SubTask
+
+    dates = ["2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08", "2026-01-09"]
+    fixed = [
+        FixedSlot(id="f1", date="2026-01-05", start_time="10:00", end_time="12:00", title="概率论"),
+        FixedSlot(id="f2", date="2026-01-05", start_time="14:00", end_time="16:00", title="计算机网络"),
+        FixedSlot(id="f3", date="2026-01-06", start_time="10:00", end_time="12:00", title="软件工程"),
+        FixedSlot(id="f4", date="2026-01-07", start_time="14:00", end_time="16:00", title="形式与政策"),
+        FixedSlot(id="f5", date="2026-01-08", start_time="10:00", end_time="12:00", title="计算机网络"),
+        FixedSlot(id="f6", date="2026-01-08", start_time="16:30", end_time="18:30", title="实验课"),
+    ]
+    subtasks = [
+        SubTask(id="t1", course="深度学习", title="反向传播", est_hours=2.5, ddl="2026-01-07"),
+        SubTask(id="t2", course="深度学习", title="CNN与ResNet", est_hours=2.0, depends_on=["t1"], ddl="2026-01-07"),
+        SubTask(id="t3", course="深度学习", title="深度学习真题模拟", est_hours=3.5, depends_on=["t2"], ddl="2026-01-07"),
+        SubTask(id="t4", course="操作系统", title="进程调度", est_hours=2.0, ddl="2026-01-09"),
+        SubTask(id="t5", course="操作系统", title="虚拟内存", est_hours=2.5, depends_on=["t4"], ddl="2026-01-09"),
+        SubTask(id="t6", course="操作系统", title="操作系统真题冲刺", est_hours=3.5, depends_on=["t5"], ddl="2026-01-09"),
+    ]
+    blocks = _pack_schedule_locally(
+        subtasks=subtasks,
+        fixed_slots=fixed,
+        locked_blocks=[],
+        dates=dates,
+        max_daily_hours=4.0,
+        work_start="08:30",
+        work_end="22:30",
+    )
+    conflicts, _ = validate_schedule(blocks, fixed, max_daily_hours=4.0, work_start="08:30", work_end="22:30", min_break_minutes=15)
+    clash_confs = [c for c in conflicts if c.type in ("overlap", "fixed_clash")]
+    assert clash_confs == []
+    assert conflicts == []
+
+
+def test_rag_blocks_cross_course_os_leakage_into_dl():
+    from app.rag.vector_store import DEFAULT_SYLLABI, SyllabusVectorStore
+
+    vs = SyllabusVectorStore(use_bge=False)
+    for doc_id, fn, course, content in DEFAULT_SYLLABI:
+        vs.add_document(doc_id, fn, course, content)
+
+    # Known mismatched course queries must NEVER leak OS chunks into Deep Learning
+    assert vs.search("进程调度与同步互斥", course="深度学习", top_k=3) == []
+    assert vs.search("死锁银行家算法安全性序列", course="深度学习", top_k=3) == []
+    # Same-course genuine query must hit cleanly
+    dl_hits = vs.search("CNN 卷积神经网络 ResNet 残差", course="深度学习", top_k=1)
+    assert len(dl_hits) == 1
+    assert dl_hits[0]["course"] == "深度学习"
